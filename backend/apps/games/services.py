@@ -1,0 +1,582 @@
+"""Server-authoritative match lifecycle, clock calculation, Elo & 4-player processing."""
+
+from __future__ import annotations
+
+from datetime import datetime
+import random
+import time
+from typing import Any, Callable, Dict, List, Optional, Tuple, TypeVar
+
+from django.db import IntegrityError, OperationalError, connection, transaction
+from django.utils import timezone
+
+from apps.accounts.achievements import evaluate_match_achievements
+from apps.accounts.models import PlayerProfile, RatingHistory
+from apps.accounts.views import get_or_create_profile, serialize_profile
+from .engine import GameState, PlayerState, Position, Wall, apply_move, eliminate_player
+from .models import GameMatch, GameMove, GameRoom
+
+T = TypeVar("T")
+
+PLAYER_COLORS = ["#8B5CF6", "#22D3EE", "#F59E0B", "#EC4899"]
+
+
+def run_with_sqlite_retry(fn: Callable[[], T], max_attempts: int = 8) -> T:
+    """Retries short SQLite lock contentions across separate OS worker processes."""
+    for attempt in range(max_attempts):
+        try:
+            return fn()
+        except OperationalError as exc:
+            msg = str(exc).lower()
+            if ("locked" in msg or "busy" in msg) and attempt < max_attempts - 1:
+                time.sleep(0.025 * (attempt + 1) + random.uniform(0.005, 0.02))
+                continue
+            raise
+    return fn()
+
+
+def acquire_sqlite_write_lock() -> None:
+    """Upgrades the current transaction to IMMEDIATE on SQLite for cross-process serialization."""
+    if connection.vendor == "sqlite":
+        with connection.cursor() as cursor:
+            cursor.execute("UPDATE games_gamematch SET state_version = state_version WHERE 0 = 1")
+
+
+def initial_state_dict(
+    board_size: int,
+    walls_per_player: int,
+    p1_name: str,
+    p2_name: str,
+    p3_name: Optional[str] = None,
+    p4_name: Optional[str] = None,
+) -> Dict[str, Any]:
+    mid = board_size // 2
+    players: List[Dict[str, Any]] = [
+        {
+            "id": 0,
+            "name": p1_name,
+            "position": {"row": board_size - 1, "col": mid},
+            "goalEdge": "TOP",
+            "wallsRemaining": walls_per_player,
+            "color": PLAYER_COLORS[0],
+            "eliminated": False,
+        },
+        {
+            "id": 1,
+            "name": p2_name,
+            "position": {"row": 0, "col": mid},
+            "goalEdge": "BOTTOM",
+            "wallsRemaining": walls_per_player,
+            "color": PLAYER_COLORS[1],
+            "eliminated": False,
+        },
+    ]
+    if p3_name is not None and p4_name is not None:
+        players.extend(
+            [
+                {
+                    "id": 2,
+                    "name": p3_name,
+                    "position": {"row": mid, "col": 0},
+                    "goalEdge": "RIGHT",
+                    "wallsRemaining": walls_per_player,
+                    "color": PLAYER_COLORS[2],
+                    "eliminated": False,
+                },
+                {
+                    "id": 3,
+                    "name": p4_name,
+                    "position": {"row": mid, "col": board_size - 1},
+                    "goalEdge": "LEFT",
+                    "wallsRemaining": walls_per_player,
+                    "color": PLAYER_COLORS[3],
+                    "eliminated": False,
+                },
+            ]
+        )
+
+    return {
+        "boardSize": board_size,
+        "players": players,
+        "walls": [],
+        "currentPlayerIndex": 0,
+        "status": "playing",
+        "winnerId": None,
+        "winReason": None,
+        "ply": 0,
+    }
+
+
+def dict_to_engine_state(data: Dict[str, Any]) -> GameState:
+    players = tuple(
+        PlayerState(
+            id=p["id"],
+            position=Position(p["position"]["row"], p["position"]["col"]),
+            goal_edge=p["goalEdge"],
+            walls_remaining=p["wallsRemaining"],
+            name=p.get("name", f"Player {p['id'] + 1}"),
+            eliminated=bool(p.get("eliminated", False)),
+        )
+        for p in data["players"]
+    )
+    walls = tuple(
+        Wall(w["row"], w["col"], w["orientation"], placed_by=w.get("placedBy"))
+        for w in data.get("walls", [])
+    )
+    return GameState(
+        board_size=data["boardSize"],
+        players=players,
+        walls=walls,
+        current_player_index=data["currentPlayerIndex"],
+        status=data["status"],
+        winner_id=data.get("winnerId"),
+        win_reason=data.get("winReason"),
+        ply=data.get("ply", 0),
+    )
+
+
+def engine_state_to_dict(state: GameState, prev_players: list[dict]) -> Dict[str, Any]:
+    return {
+        "boardSize": state.board_size,
+        "players": [
+            {
+                "id": p.id,
+                "name": p.name,
+                "position": {"row": p.position.row, "col": p.position.col},
+                "goalEdge": p.goal_edge,
+                "wallsRemaining": p.walls_remaining,
+                "color": (
+                    prev_players[idx].get("color", PLAYER_COLORS[idx % len(PLAYER_COLORS)])
+                    if idx < len(prev_players)
+                    else PLAYER_COLORS[idx % len(PLAYER_COLORS)]
+                ),
+                "eliminated": p.eliminated,
+            }
+            for idx, p in enumerate(state.players)
+        ],
+        "walls": [
+            {
+                "row": w.row,
+                "col": w.col,
+                "orientation": w.orientation,
+                "placedBy": w.placed_by,
+            }
+            for w in state.walls
+        ],
+        "currentPlayerIndex": state.current_player_index,
+        "status": state.status,
+        "winnerId": state.winner_id,
+        "winReason": state.win_reason,
+        "ply": state.ply,
+    }
+
+
+def move_notation(action: Dict[str, Any], board_size: int) -> str:
+    if action["type"] == "pawn":
+        pos = action["to"]
+        return f"{chr(97 + pos['col'])}{board_size - pos['row']}"
+    w = action["wall"]
+    return f"{chr(97 + w['col'])}{board_size - 1 - w['row']}{w['orientation'].lower()}"
+
+
+def create_match_from_players_list(
+    players: list,
+    mode: str = "quick",
+    board_size: int = 9,
+    walls_per_player: int = 10,
+    time_control_sec: int = 300,
+    increment_sec: int = 3,
+    room: Optional[GameRoom] = None,
+) -> GameMatch:
+    if len(players) not in (2, 4):
+        raise ValueError("PathClash matches require either 2 or 4 players.")
+    profiles = [get_or_create_profile(u) for u in players]
+    if len(players) == 4:
+        state = initial_state_dict(
+            board_size,
+            walls_per_player,
+            profiles[0].display_name,
+            profiles[1].display_name,
+            profiles[2].display_name,
+            profiles[3].display_name,
+        )
+    else:
+        state = initial_state_dict(
+            board_size,
+            walls_per_player,
+            profiles[0].display_name,
+            profiles[1].display_name,
+        )
+    initial_ms = time_control_sec * 1000
+    match = GameMatch.objects.create(
+        room=room,
+        mode=mode,
+        status="playing",
+        player_count=len(players),
+        board_size=board_size,
+        walls_per_player=walls_per_player,
+        time_control_sec=time_control_sec,
+        increment_sec=increment_sec,
+        player1=players[0],
+        player2=players[1],
+        player3=players[2] if len(players) == 4 else None,
+        player4=players[3] if len(players) == 4 else None,
+        current_player_index=0,
+        state_json=state,
+        state_version=1,
+        clocks_ms=[initial_ms for _ in players],
+        last_turn_started_at=None,
+    )
+    if room:
+        room.status = "active"
+        room.save(update_fields=["status", "updated_at"])
+    return match
+
+
+def create_match_from_players(
+    player1,
+    player2,
+    mode: str = "quick",
+    board_size: int = 9,
+    walls_per_player: int = 10,
+    time_control_sec: int = 300,
+    increment_sec: int = 3,
+    room: Optional[GameRoom] = None,
+) -> GameMatch:
+    return create_match_from_players_list(
+        players=[player1, player2],
+        mode=mode,
+        board_size=board_size,
+        walls_per_player=walls_per_player,
+        time_control_sec=time_control_sec,
+        increment_sec=increment_sec,
+        room=room,
+    )
+
+
+def compute_live_clocks(match: GameMatch, now: Optional[datetime] = None) -> Tuple[list[int], Optional[int]]:
+    """Returns (effective_clocks_ms, timed_out_player_index_or_None)."""
+    default_clocks = [0] * match.player_count
+    clocks = list(match.clocks_ms or default_clocks)
+    if len(clocks) < match.player_count:
+        clocks.extend([0] * (match.player_count - len(clocks)))
+    if match.status != "playing" or match.time_control_sec <= 0 or match.last_turn_started_at is None:
+        return clocks, None
+
+    now = now or timezone.now()
+    elapsed_ms = max(0, int((now - match.last_turn_started_at).total_seconds() * 1000))
+    active = match.current_player_index
+    remaining = max(0, clocks[active] - elapsed_ms)
+    clocks[active] = remaining
+    if remaining == 0:
+        return clocks, active
+    return clocks, None
+
+
+def _notify_tournament_if_linked(match: GameMatch) -> None:
+    try:
+        from apps.tournaments.services import handle_tournament_match_finished
+
+        handle_tournament_match_finished(match)
+    except Exception:
+        pass
+
+
+def process_elo_and_stats(match: GameMatch) -> None:
+    """Idempotently updates W/L/D stats, Elo ratings (ranked 1v1 only), and tournament brackets."""
+    if match.status != "finished" or match.rating_processed:
+        return
+
+    players = match.get_players()
+    profiles = [PlayerProfile.objects.select_for_update().get(user=u) for u in players]
+
+    if match.player_count == 2:
+        p1_profile, p2_profile = profiles[0], profiles[1]
+        if match.winner_id == match.player1_id:
+            s1, s2 = 1.0, 0.0
+            p1_profile.wins += 1
+            p2_profile.losses += 1
+        elif match.winner_id == match.player2_id:
+            s1, s2 = 0.0, 1.0
+            p2_profile.wins += 1
+            p1_profile.losses += 1
+        else:
+            s1, s2 = 0.5, 0.5
+            p1_profile.draws += 1
+            p2_profile.draws += 1
+
+        if match.mode == "ranked" and not p1_profile.is_guest and not p2_profile.is_guest:
+            k_factor = 32
+            r1, r2 = p1_profile.elo_rating, p2_profile.elo_rating
+            e1 = 1.0 / (1.0 + 10 ** ((r2 - r1) / 400.0))
+            e2 = 1.0 - e1
+            new_r1 = max(100, round(r1 + k_factor * (s1 - e1)))
+            new_r2 = max(100, round(r2 + k_factor * (s2 - e2)))
+
+            p1_profile.elo_rating = new_r1
+            p1_profile.peak_rating = max(p1_profile.peak_rating, new_r1)
+            p2_profile.elo_rating = new_r2
+            p2_profile.peak_rating = max(p2_profile.peak_rating, new_r2)
+
+            RatingHistory.objects.get_or_create(
+                player=p1_profile,
+                match_id=match.id,
+                defaults={"rating_before": r1, "rating_after": new_r1, "delta": new_r1 - r1},
+            )
+            RatingHistory.objects.get_or_create(
+                player=p2_profile,
+                match_id=match.id,
+                defaults={"rating_before": r2, "rating_after": new_r2, "delta": new_r2 - r2},
+            )
+    else:
+        for u, prof in zip(players, profiles):
+            if match.winner_id is None:
+                prof.draws += 1
+            elif u.id == match.winner_id:
+                prof.wins += 1
+            else:
+                prof.losses += 1
+
+    for prof in profiles:
+        prof.save()
+
+    match.rating_processed = True
+    match.save(update_fields=["rating_processed"])
+
+    for u, prof in zip(players, profiles):
+        evaluate_match_achievements(prof, match.mode, match.winner_id == u.id)
+
+    if match.room:
+        match.room.status = "finished"
+        match.room.save(update_fields=["status", "updated_at"])
+
+    _notify_tournament_if_linked(match)
+
+
+def finalize_timeout_if_needed(match: GameMatch) -> bool:
+    """Checks server clock and eliminates/finalizes if the active player ran out of time."""
+    if match.status != "playing":
+        return False
+    clocks, timed_out_idx = compute_live_clocks(match)
+    if timed_out_idx is None:
+        return False
+
+    engine_state = dict_to_engine_state(match.state_json)
+    next_engine = eliminate_player(engine_state, timed_out_idx, "timeout")
+    next_dict = engine_state_to_dict(next_engine, match.state_json["players"])
+    now = timezone.now()
+
+    match.clocks_ms = clocks
+    match.state_json = next_dict
+    match.current_player_index = next_engine.current_player_index
+    match.state_version += 1
+
+    if next_engine.status == "finished":
+        players = match.get_players()
+        match.status = "finished"
+        match.winner = players[next_engine.winner_id] if next_engine.winner_id is not None else None
+        match.win_reason = "timeout"
+        match.finished_at = now
+        match.last_turn_started_at = None
+        match.save()
+        process_elo_and_stats(match)
+        return True
+
+    match.last_turn_started_at = now
+    match.save()
+    return True
+
+
+def serialize_match_state(match: GameMatch, request_user=None) -> Dict[str, Any]:
+    clocks, _ = compute_live_clocks(match)
+    players = match.get_players()
+    seat_by_uid = {u.id: idx for idx, u in enumerate(players)}
+
+    moves = [
+        {
+            "ply": m.ply,
+            "playerId": seat_by_uid.get(m.player_id, 0),
+            "action": m.payload,
+            "notation": m.notation,
+            "timestamp": int(m.created_at.timestamp() * 1000),
+        }
+        for m in match.moves.all().order_by("ply")
+    ]
+    state = dict(match.state_json)
+    state["moveHistory"] = moves
+
+    profiles = [serialize_profile(get_or_create_profile(u)) for u in players]
+
+    viewer_seat: Optional[int] = None
+    if request_user and request_user.is_authenticated:
+        viewer_seat = seat_by_uid.get(request_user.id)
+
+    return {
+        "id": str(match.id),
+        "room_code": match.room.code if match.room else None,
+        "mode": match.mode,
+        "player_count": match.player_count,
+        "status": match.status,
+        "board_size": match.board_size,
+        "walls_per_player": match.walls_per_player,
+        "time_control_sec": match.time_control_sec,
+        "increment_sec": match.increment_sec,
+        "state_version": match.state_version,
+        "state": state,
+        "clocks_ms": clocks,
+        "players": profiles,
+        "viewer_seat": viewer_seat,
+        "is_spectator": viewer_seat is None,
+        "draw_offered_by_seat": seat_by_uid.get(match.draw_offered_by_id),
+        "rematch_requested_by_seat": seat_by_uid.get(match.rematch_requested_by_id),
+        "rematch_match_id": str(match.rematch_match_id) if match.rematch_match_id else None,
+        "winner_seat": seat_by_uid.get(match.winner_id),
+        "win_reason": match.win_reason,
+        "is_public_replay": match.is_public_replay,
+        "created_at": match.created_at.isoformat(),
+    }
+
+
+def serialize_replay_bundle(match: GameMatch, request_user=None) -> Dict[str, Any]:
+    players = match.get_players()
+    profiles = [get_or_create_profile(u) for u in players]
+    seat_by_uid = {u.id: idx for idx, u in enumerate(players)}
+
+    if len(profiles) == 4:
+        initial_state = initial_state_dict(
+            match.board_size,
+            match.walls_per_player,
+            profiles[0].display_name,
+            profiles[1].display_name,
+            profiles[2].display_name,
+            profiles[3].display_name,
+        )
+    else:
+        initial_state = initial_state_dict(
+            match.board_size,
+            match.walls_per_player,
+            profiles[0].display_name,
+            profiles[1].display_name,
+        )
+
+    moves = [
+        {
+            "ply": m.ply,
+            "playerId": seat_by_uid.get(m.player_id, 0),
+            "action": m.payload,
+            "notation": m.notation,
+            "timestamp": int(m.created_at.timestamp() * 1000),
+        }
+        for m in match.moves.all().order_by("ply")
+    ]
+    is_participant = bool(
+        request_user and request_user.is_authenticated and request_user.id in seat_by_uid
+    )
+    return {
+        "id": str(match.id),
+        "mode": match.mode,
+        "player_count": match.player_count,
+        "status": match.status,
+        "board_size": match.board_size,
+        "walls_per_player": match.walls_per_player,
+        "time_control_sec": match.time_control_sec,
+        "increment_sec": match.increment_sec,
+        "is_public_replay": match.is_public_replay,
+        "can_toggle_privacy": is_participant,
+        "players": [serialize_profile(p) for p in profiles],
+        "winner_seat": seat_by_uid.get(match.winner_id),
+        "win_reason": match.win_reason,
+        "initial_state": initial_state,
+        "moves": moves,
+        "total_plies": len(moves),
+        "created_at": match.created_at.isoformat(),
+        "finished_at": match.finished_at.isoformat() if match.finished_at else None,
+    }
+
+
+def apply_authoritative_move(
+    match_id,
+    user,
+    action: Dict[str, Any],
+    expected_version: Optional[int] = None,
+) -> Tuple[GameMatch, Optional[str], int]:
+    """Transaction-safe, server-authoritative move execution for 2P & 4P matches."""
+
+    def _execute() -> Tuple[GameMatch, Optional[str], int]:
+        with transaction.atomic():
+            acquire_sqlite_write_lock()
+            try:
+                match = GameMatch.objects.select_for_update().get(id=match_id)
+            except GameMatch.DoesNotExist:
+                return None, "Match not found.", 404  # type: ignore[return-value]
+
+            if finalize_timeout_if_needed(match):
+                return match, "Time expired before move was processed.", 409
+
+            if match.status != "playing":
+                return match, "This match has already finished.", 400
+
+            seat = match.seat_for_user(user.id)
+            if seat is None:
+                return match, "Spectators cannot submit moves.", 403
+
+            if expected_version is not None and int(expected_version) != match.state_version:
+                return match, "Stale state version; refresh and retry.", 409
+
+            if match.current_player_index != seat:
+                return match, "It is not your turn.", 409
+
+            engine_state = dict_to_engine_state(match.state_json)
+            if engine_state.players[seat].eliminated:
+                return match, "You have been eliminated from this match.", 403
+
+            try:
+                next_engine_state = apply_move(engine_state, action)
+            except (ValueError, KeyError, TypeError) as exc:
+                return match, str(exc), 400
+
+            now = timezone.now()
+            clocks, _ = compute_live_clocks(match, now)
+            if match.time_control_sec > 0 and match.last_turn_started_at is not None:
+                clocks[seat] += match.increment_sec * 1000
+
+            notation = move_notation(action, match.board_size)
+            try:
+                GameMove.objects.create(
+                    match=match,
+                    ply=next_engine_state.ply,
+                    player=user,
+                    action_type=action["type"],
+                    payload=action,
+                    notation=notation,
+                )
+            except IntegrityError:
+                match.refresh_from_db()
+                return match, "Concurrent move conflict; state refreshed.", 409
+
+            next_dict = engine_state_to_dict(next_engine_state, match.state_json["players"])
+            match.state_json = next_dict
+            match.current_player_index = next_engine_state.current_player_index
+            match.clocks_ms = clocks
+            match.last_turn_started_at = now if next_engine_state.status == "playing" else None
+            match.draw_offered_by = None
+            match.state_version += 1
+
+            if next_engine_state.status == "finished":
+                players = match.get_players()
+                match.status = "finished"
+                match.winner = (
+                    players[next_engine_state.winner_id]
+                    if next_engine_state.winner_id is not None
+                    else None
+                )
+                match.win_reason = next_engine_state.win_reason or "goal_reached"
+                match.finished_at = now
+
+            match.save()
+            if match.status == "finished":
+                process_elo_and_stats(match)
+
+            return match, None, 200
+
+    return run_with_sqlite_retry(_execute)

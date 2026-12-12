@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Python / Django
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+backend/.venv/
+backend/db.sqlite3
+backend/staticfiles/
+backend/media/
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# OS & Editors
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# Test & coverage
+coverage/
+playwright-report/
+test-results/

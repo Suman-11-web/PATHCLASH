@@ -1,0 +1,108 @@
+import { create } from 'zustand';
+import { persist } from 'zustand/middleware';
+import { api } from '../services/api';
+import type { PlayerProfileDTO } from '../services/api';
+
+interface AuthState {
+  token: string | null;
+  profile: PlayerProfileDTO | null;
+  loading: boolean;
+  error: string | null;
+
+  register: (username: string, password: string, displayName?: string) => Promise<boolean>;
+  login: (username: string, password: string) => Promise<boolean>;
+  continueAsGuest: (displayName?: string) => Promise<boolean>;
+  ensureSession: () => Promise<string | null>;
+  refreshProfile: () => Promise<void>;
+  logout: () => Promise<void>;
+  clearError: () => void;
+}
+
+export const useAuthStore = create<AuthState>()(
+  persist(
+    (set, get) => ({
+      token: null,
+      profile: null,
+      loading: false,
+      error: null,
+
+      register: async (username, password, displayName) => {
+        set({ loading: true, error: null });
+        try {
+          const res = await api.register(username, password, displayName);
+          set({ token: res.token, profile: res.profile, loading: false });
+          return true;
+        } catch (err) {
+          set({
+            loading: false,
+            error: err instanceof Error ? err.message : 'Registration failed.',
+          });
+          return false;
+        }
+      },
+
+      login: async (username, password) => {
+        set({ loading: true, error: null });
+        try {
+          const res = await api.login(username, password);
+          set({ token: res.token, profile: res.profile, loading: false });
+          return true;
+        } catch (err) {
+          set({
+            loading: false,
+            error: err instanceof Error ? err.message : 'Login failed.',
+          });
+          return false;
+        }
+      },
+
+      continueAsGuest: async (displayName) => {
+        set({ loading: true, error: null });
+        try {
+          const res = await api.createGuest(displayName);
+          set({ token: res.token, profile: res.profile, loading: false });
+          return true;
+        } catch (err) {
+          set({
+            loading: false,
+            error: err instanceof Error ? err.message : 'Could not start guest session.',
+          });
+          return false;
+        }
+      },
+
+      ensureSession: async () => {
+        const existing = get().token;
+        if (existing) return existing;
+        const ok = await get().continueAsGuest();
+        return ok ? get().token : null;
+      },
+
+      refreshProfile: async () => {
+        const token = get().token;
+        if (!token) return;
+        try {
+          const res = await api.me(token);
+          set({ profile: res.profile });
+        } catch {
+          // Token expired or invalid on server -> clear silently
+          set({ token: null, profile: null });
+        }
+      },
+
+      logout: async () => {
+        const token = get().token;
+        if (token) {
+          await api.logout(token).catch(() => undefined);
+        }
+        set({ token: null, profile: null, error: null });
+      },
+
+      clearError: () => set({ error: null }),
+    }),
+    {
+      name: 'pathclash-auth-v1',
+      partialize: (s) => ({ token: s.token, profile: s.profile }),
+    }
+  )
+);

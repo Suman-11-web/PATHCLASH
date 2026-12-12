@@ -1,0 +1,607 @@
+from __future__ import annotations
+
+from django.db import IntegrityError, transaction
+from django.db.models import Q
+from django.utils import timezone
+from rest_framework import status
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from apps.accounts.views import count_online_players, get_or_create_profile, serialize_profile
+from .engine import eliminate_player
+from .models import GameMatch, GameRoom, RoomParticipant
+from .services import (
+    acquire_sqlite_write_lock,
+    apply_authoritative_move,
+    create_match_from_players_list,
+    dict_to_engine_state,
+    engine_state_to_dict,
+    finalize_timeout_if_needed,
+    process_elo_and_stats,
+    run_with_sqlite_retry,
+    serialize_match_state,
+    serialize_replay_bundle,
+)
+
+
+def serialize_room(room: GameRoom, request_user=None) -> dict:
+    participants = list(room.participants.select_related("user").order_by("seat"))
+    active_match = room.matches.order_by("-created_at").first()
+    return {
+        "id": str(room.id),
+        "code": room.code,
+        "mode": room.mode,
+        "player_count": room.player_count,
+        "status": room.status,
+        "board_size": room.board_size,
+        "walls_per_player": room.walls_per_player,
+        "time_control_sec": room.time_control_sec,
+        "increment_sec": room.increment_sec,
+        "is_public": room.is_public,
+        "host_username": room.host.username,
+        "participants": [
+            {
+                "seat": p.seat,
+                "is_ready": p.is_ready,
+                "profile": serialize_profile(get_or_create_profile(p.user)),
+            }
+            for p in participants
+        ],
+        "active_match_id": str(active_match.id) if active_match else None,
+        "viewer_joined": bool(
+            request_user
+            and request_user.is_authenticated
+            and any(p.user_id == request_user.id for p in participants)
+        ),
+        "created_at": room.created_at.isoformat(),
+    }
+
+
+class LobbyStatsView(APIView):
+    throttle_scope = "poll"
+
+    def get(self, request):
+        if request.user.is_authenticated:
+            get_or_create_profile(request.user).touch_online()
+
+        open_rooms = (
+            GameRoom.objects.filter(status="waiting", is_public=True)
+            .select_related("host")
+            .prefetch_related("participants__user")[:15]
+        )
+        live_matches = (
+            GameMatch.objects.filter(status="playing")
+            .select_related("player1", "player2", "player3", "player4", "room")
+            .order_by("-updated_at")[:15]
+        )
+
+        return Response(
+            {
+                "online_players": count_online_players(),
+                "active_matches_count": GameMatch.objects.filter(status="playing").count(),
+                "open_rooms": [serialize_room(r, request.user) for r in open_rooms],
+                "live_matches": [
+                    {
+                        "id": str(m.id),
+                        "mode": m.mode,
+                        "player_count": m.player_count,
+                        "board_size": m.board_size,
+                        "ply": m.state_json.get("ply", 0),
+                        "players": [
+                            serialize_profile(get_or_create_profile(u)) for u in m.get_players()
+                        ],
+                        "updated_at": m.updated_at.isoformat(),
+                    }
+                    for m in live_matches
+                ],
+            }
+        )
+
+
+class RoomCreateView(APIView):
+    permission_classes = [IsAuthenticated]
+    throttle_scope = "matchmaking"
+
+    def post(self, request):
+        profile = get_or_create_profile(request.user)
+        profile.touch_online()
+
+        mode = str(request.data.get("mode", "friend"))
+        if mode not in ("friend", "quick", "ranked", "four_player"):
+            return Response({"error": "Invalid room mode."}, status=status.HTTP_400_BAD_REQUEST)
+        if mode == "ranked" and profile.is_guest:
+            return Response(
+                {"error": "Ranked rooms require a registered account."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        try:
+            player_count = int(request.data.get("player_count", 4 if mode == "four_player" else 2))
+            default_walls = 5 if player_count == 4 else 10
+            board_size = int(request.data.get("board_size", 9))
+            walls_per_player = int(request.data.get("walls_per_player", default_walls))
+            time_control_sec = int(request.data.get("time_control_sec", 300))
+            increment_sec = int(request.data.get("increment_sec", 3))
+        except (TypeError, ValueError):
+            return Response({"error": "Invalid numeric room settings."}, status=status.HTTP_400_BAD_REQUEST)
+
+        if player_count not in (2, 4):
+            return Response({"error": "Player count must be 2 or 4."}, status=status.HTTP_400_BAD_REQUEST)
+        if mode == "ranked" and player_count != 2:
+            return Response({"error": "Ranked Arena is strictly 2-player."}, status=status.HTTP_400_BAD_REQUEST)
+        if board_size not in (7, 9, 11):
+            return Response({"error": "Board size must be 7, 9, or 11."}, status=status.HTTP_400_BAD_REQUEST)
+        if not (2 <= walls_per_player <= 16):
+            return Response({"error": "Walls per player must be between 2 and 16."}, status=status.HTTP_400_BAD_REQUEST)
+        if not (0 <= time_control_sec <= 3600):
+            return Response({"error": "Time control must be between 0 and 3600 seconds."}, status=status.HTTP_400_BAD_REQUEST)
+        if not (0 <= increment_sec <= 60):
+            return Response({"error": "Increment must be between 0 and 60 seconds."}, status=status.HTTP_400_BAD_REQUEST)
+
+        is_public = bool(request.data.get("is_public", mode != "friend"))
+
+        def _create():
+            with transaction.atomic():
+                acquire_sqlite_write_lock()
+                room = GameRoom.objects.create(
+                    mode=mode,
+                    player_count=player_count,
+                    board_size=board_size,
+                    walls_per_player=walls_per_player,
+                    time_control_sec=time_control_sec,
+                    increment_sec=increment_sec,
+                    is_public=is_public,
+                    host=request.user,
+                )
+                RoomParticipant.objects.create(room=room, user=request.user, seat=0, is_ready=True)
+                return room
+
+        room = run_with_sqlite_retry(_create)
+        return Response({"room": serialize_room(room, request.user)}, status=status.HTTP_201_CREATED)
+
+
+class RoomDetailView(APIView):
+    throttle_scope = "poll"
+
+    def get(self, request, code: str):
+        if request.user.is_authenticated:
+            get_or_create_profile(request.user).touch_online()
+        try:
+            room = GameRoom.objects.prefetch_related("participants__user").get(code=code.upper())
+        except GameRoom.DoesNotExist:
+            return Response({"error": "Room not found."}, status=status.HTTP_404_NOT_FOUND)
+        return Response({"room": serialize_room(room, request.user)})
+
+
+class RoomJoinView(APIView):
+    permission_classes = [IsAuthenticated]
+    throttle_scope = "matchmaking"
+
+    def post(self, request, code: str):
+        profile = get_or_create_profile(request.user)
+        profile.touch_online()
+
+        def _join():
+            with transaction.atomic():
+                acquire_sqlite_write_lock()
+                try:
+                    room = GameRoom.objects.select_for_update().get(code=code.upper())
+                except GameRoom.DoesNotExist:
+                    return None, "Room not found.", status.HTTP_404_NOT_FOUND
+
+                if room.mode == "ranked" and profile.is_guest:
+                    return (
+                        None,
+                        "Ranked rooms require a registered account.",
+                        status.HTTP_403_FORBIDDEN,
+                    )
+
+                existing = RoomParticipant.objects.filter(room=room, user=request.user).first()
+                if existing:
+                    return room, None, status.HTTP_200_OK
+
+                if room.status != "waiting":
+                    return None, "Room is no longer accepting players.", status.HTTP_409_CONFLICT
+
+                taken_seats = set(
+                    RoomParticipant.objects.filter(room=room).values_list("seat", flat=True)
+                )
+                if len(taken_seats) >= room.player_count:
+                    return None, "Room is already full.", status.HTTP_409_CONFLICT
+
+                next_seat = next(s for s in range(room.player_count) if s not in taken_seats)
+                try:
+                    RoomParticipant.objects.create(
+                        room=room, user=request.user, seat=next_seat, is_ready=False
+                    )
+                except IntegrityError:
+                    return None, "Concurrent room join conflict; please retry.", status.HTTP_409_CONFLICT
+
+                return room, None, status.HTTP_200_OK
+
+        room, err, code_status = run_with_sqlite_retry(_join)
+        if err:
+            return Response({"error": err}, status=code_status)
+        return Response({"room": serialize_room(room, request.user)})
+
+
+class RoomReadyView(APIView):
+    permission_classes = [IsAuthenticated]
+    throttle_scope = "matchmaking"
+
+    def post(self, request, code: str):
+        get_or_create_profile(request.user).touch_online()
+        ready_val = bool(request.data.get("is_ready", True))
+
+        def _ready():
+            with transaction.atomic():
+                acquire_sqlite_write_lock()
+                try:
+                    room = GameRoom.objects.select_for_update().get(code=code.upper())
+                except GameRoom.DoesNotExist:
+                    return None, None, "Room not found.", status.HTTP_404_NOT_FOUND
+
+                participant = RoomParticipant.objects.filter(room=room, user=request.user).first()
+                if not participant:
+                    return None, None, "You are not a member of this room.", status.HTTP_403_FORBIDDEN
+
+                participant.is_ready = ready_val
+                participant.save(update_fields=["is_ready"])
+
+                participants = list(
+                    RoomParticipant.objects.filter(room=room).select_related("user").order_by("seat")
+                )
+                match = None
+                if (
+                    room.status == "waiting"
+                    and len(participants) == room.player_count
+                    and all(p.is_ready for p in participants)
+                ):
+                    match = create_match_from_players_list(
+                        players=[p.user for p in participants],
+                        mode=room.mode,
+                        board_size=room.board_size,
+                        walls_per_player=room.walls_per_player,
+                        time_control_sec=room.time_control_sec,
+                        increment_sec=room.increment_sec,
+                        room=room,
+                    )
+                return room, match, None, status.HTTP_200_OK
+
+        room, match, err, http_status = run_with_sqlite_retry(_ready)
+        if err:
+            return Response({"error": err}, status=http_status)
+        payload = {"room": serialize_room(room, request.user)}
+        if match:
+            payload["match"] = serialize_match_state(match, request.user)
+        return Response(payload)
+
+
+class MatchStateView(APIView):
+    throttle_scope = "poll"
+
+    def get(self, request, match_id):
+        if request.user.is_authenticated:
+            get_or_create_profile(request.user).touch_online()
+
+        since_version = request.query_params.get("since_version")
+
+        def _read():
+            with transaction.atomic():
+                try:
+                    match = (
+                        GameMatch.objects.select_for_update()
+                        .select_related("player1", "player2", "player3", "player4", "room")
+                        .get(id=match_id)
+                    )
+                except GameMatch.DoesNotExist:
+                    return None
+
+                finalize_timeout_if_needed(match)
+
+                if since_version is not None:
+                    try:
+                        if int(since_version) == match.state_version and match.status == "playing":
+                            from .services import compute_live_clocks
+
+                            clocks, _ = compute_live_clocks(match)
+                            return {
+                                "unchanged": True,
+                                "state_version": match.state_version,
+                                "clocks_ms": clocks,
+                            }
+                    except ValueError:
+                        pass
+
+                return {"unchanged": False, "match": serialize_match_state(match, request.user)}
+
+        data = run_with_sqlite_retry(_read)
+        if data is None:
+            return Response({"error": "Match not found."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(data)
+
+
+class MatchMoveView(APIView):
+    permission_classes = [IsAuthenticated]
+    throttle_scope = "moves"
+
+    def post(self, request, match_id):
+        get_or_create_profile(request.user).touch_online()
+        action = request.data.get("action")
+        expected_version = request.data.get("expected_version")
+
+        if not isinstance(action, dict) or action.get("type") not in ("pawn", "wall"):
+            return Response({"error": "Invalid move payload."}, status=status.HTTP_400_BAD_REQUEST)
+
+        match, error_msg, http_code = apply_authoritative_move(
+            match_id=match_id,
+            user=request.user,
+            action=action,
+            expected_version=expected_version,
+        )
+        if error_msg:
+            payload = {"error": error_msg}
+            if match is not None:
+                payload["match"] = serialize_match_state(match, request.user)
+            return Response(payload, status=http_code)
+
+        return Response({"match": serialize_match_state(match, request.user)})
+
+
+class MatchResignView(APIView):
+    permission_classes = [IsAuthenticated]
+    throttle_scope = "moves"
+
+    def post(self, request, match_id):
+        def _resign():
+            with transaction.atomic():
+                acquire_sqlite_write_lock()
+                try:
+                    match = GameMatch.objects.select_for_update().get(id=match_id)
+                except GameMatch.DoesNotExist:
+                    return None, "Match not found.", status.HTTP_404_NOT_FOUND
+
+                seat = match.seat_for_user(request.user.id)
+                if seat is None:
+                    return None, "Spectators cannot resign.", status.HTTP_403_FORBIDDEN
+                if match.status != "playing":
+                    return None, "Match is already finished.", status.HTTP_400_BAD_REQUEST
+
+                engine_state = dict_to_engine_state(match.state_json)
+                if engine_state.players[seat].eliminated:
+                    return match, None, status.HTTP_200_OK
+
+                next_engine = eliminate_player(engine_state, seat, "resignation")
+                next_dict = engine_state_to_dict(next_engine, match.state_json["players"])
+                now = timezone.now()
+
+                match.state_json = next_dict
+                match.current_player_index = next_engine.current_player_index
+                match.state_version += 1
+
+                if next_engine.status == "finished":
+                    players = match.get_players()
+                    match.status = "finished"
+                    match.winner = (
+                        players[next_engine.winner_id]
+                        if next_engine.winner_id is not None
+                        else None
+                    )
+                    match.win_reason = "resignation"
+                    match.finished_at = now
+                    match.last_turn_started_at = None
+                    match.save()
+                    process_elo_and_stats(match)
+                else:
+                    match.last_turn_started_at = now
+                    match.save()
+
+                return match, None, status.HTTP_200_OK
+
+        match, err, http_status = run_with_sqlite_retry(_resign)
+        if err:
+            return Response({"error": err}, status=http_status)
+        return Response({"match": serialize_match_state(match, request.user)})
+
+
+class MatchDrawView(APIView):
+    permission_classes = [IsAuthenticated]
+    throttle_scope = "moves"
+
+    def post(self, request, match_id):
+        decision = str(request.data.get("decision", "offer"))
+
+        def _draw():
+            with transaction.atomic():
+                acquire_sqlite_write_lock()
+                try:
+                    match = GameMatch.objects.select_for_update().get(id=match_id)
+                except GameMatch.DoesNotExist:
+                    return None, "Match not found.", status.HTTP_404_NOT_FOUND
+
+                if match.seat_for_user(request.user.id) is None:
+                    return None, "Spectators cannot offer draws.", status.HTTP_403_FORBIDDEN
+                if match.player_count != 2:
+                    return None, "Draw offers are available in 2-player matches.", status.HTTP_400_BAD_REQUEST
+                if match.status != "playing":
+                    return None, "Match is already finished.", status.HTTP_400_BAD_REQUEST
+
+                if decision == "decline":
+                    match.draw_offered_by = None
+                    match.state_version += 1
+                    match.save(update_fields=["draw_offered_by", "state_version", "updated_at"])
+                elif decision == "accept" or (
+                    match.draw_offered_by_id is not None and match.draw_offered_by_id != request.user.id
+                ):
+                    state = dict(match.state_json)
+                    state["status"] = "finished"
+                    state["winnerId"] = None
+                    state["winReason"] = "draw_agreement"
+                    match.state_json = state
+                    match.status = "finished"
+                    match.winner = None
+                    match.win_reason = "draw_agreement"
+                    match.draw_offered_by = None
+                    match.finished_at = timezone.now()
+                    match.state_version += 1
+                    match.save()
+                    process_elo_and_stats(match)
+                else:
+                    match.draw_offered_by = request.user
+                    match.state_version += 1
+                    match.save(update_fields=["draw_offered_by", "state_version", "updated_at"])
+
+                return match, None, status.HTTP_200_OK
+
+        match, err, http_status = run_with_sqlite_retry(_draw)
+        if err:
+            return Response({"error": err}, status=http_status)
+        return Response({"match": serialize_match_state(match, request.user)})
+
+
+class MatchRematchView(APIView):
+    permission_classes = [IsAuthenticated]
+    throttle_scope = "matchmaking"
+
+    def post(self, request, match_id):
+        def _rematch():
+            with transaction.atomic():
+                acquire_sqlite_write_lock()
+                try:
+                    match = GameMatch.objects.select_for_update().get(id=match_id)
+                except GameMatch.DoesNotExist:
+                    return None, "Match not found.", status.HTTP_404_NOT_FOUND
+
+                if match.seat_for_user(request.user.id) is None:
+                    return None, "Spectators cannot request rematches.", status.HTTP_403_FORBIDDEN
+                if match.status != "finished":
+                    return None, "Rematch is only available after the match ends.", status.HTTP_400_BAD_REQUEST
+
+                if match.rematch_match_id:
+                    rematch = GameMatch.objects.get(id=match.rematch_match_id)
+                    return rematch, None, status.HTTP_200_OK
+
+                if match.rematch_requested_by_id and match.rematch_requested_by_id != request.user.id:
+                    players = match.get_players()
+                    rotated = players[1:] + players[:1]
+                    rematch = create_match_from_players_list(
+                        players=rotated,
+                        mode=match.mode,
+                        board_size=match.board_size,
+                        walls_per_player=match.walls_per_player,
+                        time_control_sec=match.time_control_sec,
+                        increment_sec=match.increment_sec,
+                        room=match.room,
+                    )
+                    match.rematch_match_id = rematch.id
+                    match.state_version += 1
+                    match.save(update_fields=["rematch_match_id", "state_version", "updated_at"])
+                    return rematch, None, status.HTTP_200_OK
+
+                match.rematch_requested_by = request.user
+                match.state_version += 1
+                match.save(update_fields=["rematch_requested_by", "state_version", "updated_at"])
+                return match, None, status.HTTP_200_OK
+
+        result_match, err, http_status = run_with_sqlite_retry(_rematch)
+        if err:
+            return Response({"error": err}, status=http_status)
+        return Response({"match": serialize_match_state(result_match, request.user)})
+
+
+class MyMatchHistoryView(APIView):
+    permission_classes = [IsAuthenticated]
+    throttle_scope = "poll"
+
+    def get(self, request):
+        matches = (
+            GameMatch.objects.filter(
+                Q(player1=request.user)
+                | Q(player2=request.user)
+                | Q(player3=request.user)
+                | Q(player4=request.user)
+            )
+            .select_related("player1", "player2", "player3", "player4")
+            .order_by("-created_at")[:20]
+        )
+        return Response(
+            {
+                "matches": [
+                    {
+                        "id": str(m.id),
+                        "mode": m.mode,
+                        "player_count": m.player_count,
+                        "status": m.status,
+                        "board_size": m.board_size,
+                        "ply": m.state_json.get("ply", 0),
+                        "win_reason": m.win_reason,
+                        "winner_id": m.winner_id,
+                        "players": [
+                            serialize_profile(get_or_create_profile(u)) for u in m.get_players()
+                        ],
+                        "is_public_replay": m.is_public_replay,
+                        "created_at": m.created_at.isoformat(),
+                    }
+                    for m in matches
+                ]
+            }
+        )
+
+
+class MatchReplayView(APIView):
+    throttle_scope = "poll"
+
+    def get(self, request, match_id):
+        try:
+            match = (
+                GameMatch.objects.select_related("player1", "player2", "player3", "player4")
+                .prefetch_related("moves")
+                .get(id=match_id)
+            )
+        except GameMatch.DoesNotExist:
+            return Response({"error": "Match not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if match.status != "finished":
+            if match.mode == "ranked":
+                return Response(
+                    {"error": "Replay Studio and AI analysis are disabled during active ranked matches."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            return Response(
+                {"error": "Replay Studio is available once the match finishes."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        is_participant = bool(
+            request.user.is_authenticated and match.seat_for_user(request.user.id) is not None
+        )
+        if not match.is_public_replay and not is_participant:
+            return Response(
+                {"error": "This replay is private to match participants."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        return Response({"replay": serialize_replay_bundle(match, request.user)})
+
+
+class MatchReplayPrivacyView(APIView):
+    permission_classes = [IsAuthenticated]
+    throttle_scope = "moves"
+
+    def post(self, request, match_id):
+        try:
+            match = GameMatch.objects.get(id=match_id)
+        except GameMatch.DoesNotExist:
+            return Response({"error": "Match not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if match.seat_for_user(request.user.id) is None:
+            return Response(
+                {"error": "Only match participants can change replay privacy."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        is_public = bool(request.data.get("is_public_replay", True))
+        match.is_public_replay = is_public
+        match.save(update_fields=["is_public_replay", "updated_at"])
+        return Response({"id": str(match.id), "is_public_replay": match.is_public_replay})

@@ -1,0 +1,158 @@
+{
+  "version": "1.0.0",
+  "description": "Shared PathClash rule parity fixtures verified identically by TypeScript and Python engines.",
+  "cases": [
+    {
+      "id": "opening_legal_moves",
+      "boardSize": 9,
+      "players": [
+        { "id": 0, "position": { "row": 8, "col": 4 }, "goalEdge": "TOP", "wallsRemaining": 10 },
+        { "id": 1, "position": { "row": 0, "col": 4 }, "goalEdge": "BOTTOM", "wallsRemaining": 10 }
+      ],
+      "walls": [],
+      "currentPlayerIndex": 0,
+      "expectedLegalPawnMoves": [
+        { "row": 7, "col": 4 },
+        { "row": 8, "col": 3 },
+        { "row": 8, "col": 5 }
+      ],
+      "expectedShortestDistances": [8, 8]
+    },
+    {
+      "id": "straight_opponent_jump",
+      "boardSize": 9,
+      "players": [
+        { "id": 0, "position": { "row": 5, "col": 4 }, "goalEdge": "TOP", "wallsRemaining": 10 },
+        { "id": 1, "position": { "row": 4, "col": 4 }, "goalEdge": "BOTTOM", "wallsRemaining": 10 }
+      ],
+      "walls": [],
+      "currentPlayerIndex": 0,
+      "expectedLegalPawnMoves": [
+        { "row": 3, "col": 4 },
+        { "row": 6, "col": 4 },
+        { "row": 5, "col": 3 },
+        { "row": 5, "col": 5 }
+      ]
+    },
+    {
+      "id": "diagonal_jump_when_wall_behind_opponent",
+      "boardSize": 9,
+      "players": [
+        { "id": 0, "position": { "row": 5, "col": 4 }, "goalEdge": "TOP", "wallsRemaining": 10 },
+        { "id": 1, "position": { "row": 4, "col": 4 }, "goalEdge": "BOTTOM", "wallsRemaining": 9 }
+      ],
+      "walls": [
+        { "row": 3, "col": 4, "orientation": "H" }
+      ],
+      "currentPlayerIndex": 0,
+      "expectedLegalPawnMoves": [
+        { "row": 4, "col": 3 },
+        { "row": 4, "col": 5 },
+        { "row": 6, "col": 4 },
+        { "row": 5, "col": 3 },
+        { "row": 5, "col": 5 }
+      ]
+    },
+    {
+      "id": "diagonal_jump_partially_blocked_by_side_wall",
+      "boardSize": 9,
+      "players": [
+        { "id": 0, "position": { "row": 5, "col": 4 }, "goalEdge": "TOP", "wallsRemaining": 10 },
+        { "id": 1, "position": { "row": 4, "col": 4 }, "goalEdge": "BOTTOM", "wallsRemaining": 8 }
+      ],
+      "walls": [
+        { "row": 3, "col": 4, "orientation": "H" },
+        { "row": 4, "col": 4, "orientation": "V" }
+      ],
+      "currentPlayerIndex": 0,
+      "expectedLegalPawnMoves": [
+        { "row": 4, "col": 3 },
+        { "row": 6, "col": 4 },
+        { "row": 5, "col": 3 }
+      ]
+    },
+    {
+      "id": "diagonal_jump_at_top_board_edge",
+      "boardSize": 9,
+      "players": [
+        { "id": 0, "position": { "row": 1, "col": 4 }, "goalEdge": "TOP", "wallsRemaining": 10 },
+        { "id": 1, "position": { "row": 0, "col": 4 }, "goalEdge": "BOTTOM", "wallsRemaining": 10 }
+      ],
+      "walls": [],
+      "currentPlayerIndex": 0,
+      "expectedLegalPawnMoves": [
+        { "row": 0, "col": 3 },
+        { "row": 0, "col": 5 },
+        { "row": 2, "col": 4 },
+        { "row": 1, "col": 3 },
+        { "row": 1, "col": 5 }
+      ]
+    },
+    {
+      "id": "wall_validation_overlap_crossing_and_bounds",
+      "boardSize": 9,
+      "players": [
+        { "id": 0, "position": { "row": 8, "col": 4 }, "goalEdge": "TOP", "wallsRemaining": 9 },
+        { "id": 1, "position": { "row": 0, "col": 4 }, "goalEdge": "BOTTOM", "wallsRemaining": 10 }
+      ],
+      "walls": [
+        { "row": 4, "col": 4, "orientation": "H" }
+      ],
+      "currentPlayerIndex": 0,
+      "wallChecks": [
+        { "wall": { "row": 4, "col": 4, "orientation": "H" }, "expectedValid": false, "expectedCode": "WALL_OVERLAP" },
+        { "wall": { "row": 4, "col": 3, "orientation": "H" }, "expectedValid": false, "expectedCode": "WALL_OVERLAP" },
+        { "wall": { "row": 4, "col": 5, "orientation": "H" }, "expectedValid": false, "expectedCode": "WALL_OVERLAP" },
+        { "wall": { "row": 4, "col": 4, "orientation": "V" }, "expectedValid": false, "expectedCode": "WALL_CROSSING" },
+        { "wall": { "row": 4, "col": 2, "orientation": "H" }, "expectedValid": true },
+        { "wall": { "row": 8, "col": 4, "orientation": "H" }, "expectedValid": false, "expectedCode": "OUT_OF_BOUNDS" }
+      ]
+    },
+    {
+      "id": "bfs_blocks_all_paths_rejection",
+      "boardSize": 9,
+      "players": [
+        { "id": 0, "position": { "row": 8, "col": 0 }, "goalEdge": "TOP", "wallsRemaining": 5 },
+        { "id": 1, "position": { "row": 0, "col": 4 }, "goalEdge": "BOTTOM", "wallsRemaining": 10 }
+      ],
+      "walls": [
+        { "row": 7, "col": 0, "orientation": "H" },
+        { "row": 7, "col": 2, "orientation": "H" },
+        { "row": 7, "col": 4, "orientation": "H" },
+        { "row": 7, "col": 6, "orientation": "H" }
+      ],
+      "currentPlayerIndex": 0,
+      "wallChecks": [
+        { "wall": { "row": 7, "col": 7, "orientation": "V" }, "expectedValid": false, "expectedCode": "BLOCKS_PATH" },
+        { "wall": { "row": 6, "col": 7, "orientation": "V" }, "expectedValid": true }
+      ]
+    },
+    {
+      "id": "no_walls_remaining_rejection",
+      "boardSize": 9,
+      "players": [
+        { "id": 0, "position": { "row": 8, "col": 4 }, "goalEdge": "TOP", "wallsRemaining": 0 },
+        { "id": 1, "position": { "row": 0, "col": 4 }, "goalEdge": "BOTTOM", "wallsRemaining": 10 }
+      ],
+      "walls": [],
+      "currentPlayerIndex": 0,
+      "wallChecks": [
+        { "wall": { "row": 4, "col": 4, "orientation": "H" }, "expectedValid": false, "expectedCode": "NO_WALLS_LEFT" }
+      ]
+    },
+    {
+      "id": "winning_move_detection",
+      "boardSize": 9,
+      "players": [
+        { "id": 0, "position": { "row": 1, "col": 4 }, "goalEdge": "TOP", "wallsRemaining": 5 },
+        { "id": 1, "position": { "row": 7, "col": 4 }, "goalEdge": "BOTTOM", "wallsRemaining": 5 }
+      ],
+      "walls": [],
+      "currentPlayerIndex": 0,
+      "applyAction": { "type": "pawn", "to": { "row": 0, "col": 4 } },
+      "expectedStatus": "finished",
+      "expectedWinnerId": 0,
+      "expectedWinReason": "goal_reached"
+    }
+  ]
+}

@@ -1,0 +1,435 @@
+import React, { useEffect, useState } from 'react';
+import {
+  CheckCircle2,
+  Flame,
+  Lightbulb,
+  Puzzle as PuzzleIcon,
+  RotateCcw,
+  Sparkles,
+  Trophy,
+} from 'lucide-react';
+import { GameBoard } from '../components/GameBoard';
+import type { GameState, MoveAction, WallOrientation } from '../game-engine/types';
+import { api, type PuzzleDTO, type PuzzleStatsDTO } from '../services/api';
+import { useAuthStore } from '../stores/useAuthStore';
+import type { InputMode } from '../stores/useGameStore';
+
+const DIFFICULTIES = ['all', 'beginner', 'casual', 'intermediate', 'advanced', 'expert'] as const;
+const CATEGORIES = [
+  { id: 'all', label: 'All Types' },
+  { id: 'best_move', label: 'Best Move' },
+  { id: 'wall_tactics', label: 'Wall Tactics' },
+  { id: 'multi_move', label: 'Multi-Move' },
+] as const;
+
+export const PuzzlesPage: React.FC = () => {
+  const { token, ensureSession } = useAuthStore();
+
+  const [puzzles, setPuzzles] = useState<PuzzleDTO[]>([]);
+  const [stats, setStats] = useState<PuzzleStatsDTO>({
+    puzzle_rating: 1200,
+    solved_count: 0,
+    daily_streak: 0,
+    best_streak: 0,
+  });
+  const [difficulty, setDifficulty] = useState<string>('all');
+  const [category, setCategory] = useState<string>('all');
+  const [loading, setLoading] = useState(true);
+
+  const [activePuzzle, setActivePuzzle] = useState<PuzzleDTO | null>(null);
+  const [boardState, setBoardState] = useState<GameState | null>(null);
+  const [stepIndex, setStepIndex] = useState(0);
+  const [inputMode, setInputMode] = useState<InputMode>('pawn');
+  const [pendingWall, setPendingWall] = useState<{
+    row: number;
+    col: number;
+    orientation: WallOrientation;
+  } | null>(null);
+
+  const [showHint, setShowHint] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+  const [solvedNow, setSolvedNow] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [errorNonce, setErrorNonce] = useState(0);
+
+  const loadCatalog = async (diff = difficulty, cat = category) => {
+    setLoading(true);
+    try {
+      const res = await api.listPuzzles({
+        difficulty: diff === 'all' ? undefined : diff,
+        category: cat === 'all' ? undefined : cat,
+        token,
+      });
+      setPuzzles(res.puzzles);
+      setStats(res.stats);
+      if (!activePuzzle && res.puzzles.length > 0) {
+        const daily = res.puzzles.find((p) => p.slug === res.daily_slug) ?? res.puzzles[0];
+        selectPuzzle(daily);
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadCatalog(difficulty, category);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [difficulty, category, token]);
+
+  const selectPuzzle = (p: PuzzleDTO) => {
+    setActivePuzzle(p);
+    setBoardState({ ...p.initial_state, moveHistory: [] });
+    setStepIndex(0);
+    setInputMode('pawn');
+    setPendingWall(null);
+    setShowHint(false);
+    setSolvedNow(false);
+    setFeedback(null);
+  };
+
+  const handlePuzzleMove = async (action: MoveAction) => {
+    if (!activePuzzle || !boardState || solvedNow || submitting) return;
+    setSubmitting(true);
+    setPendingWall(null);
+    try {
+      const activeToken = token ?? (await ensureSession());
+      if (!activeToken) {
+        setFeedback({ type: 'error', text: 'Unable to start a session to verify this puzzle.' });
+        return;
+      }
+      const res = await api.attemptPuzzle(
+        activePuzzle.slug,
+        { action, step_index: stepIndex, used_hint: showHint },
+        activeToken
+      );
+      setStats(res.stats);
+
+      if (!res.correct) {
+        setErrorNonce((n) => n + 1);
+        setFeedback({
+          type: 'error',
+          text: res.message || 'Not the strongest continuation. Try again!',
+        });
+        return;
+      }
+
+      if (res.state) {
+        setBoardState({ ...res.state, moveHistory: [] });
+      }
+
+      if (res.solved) {
+        setSolvedNow(true);
+        setFeedback({
+          type: 'success',
+          text: res.explanation || activePuzzle.explanation,
+        });
+        setPuzzles((prev) =>
+          prev.map((item) => (item.slug === activePuzzle.slug ? { ...item, solved: true } : item))
+        );
+      } else {
+        setStepIndex(res.next_step_index ?? stepIndex + 1);
+        setFeedback({
+          type: 'info',
+          text: 'Great move! Your opponent replied — find the next tactical step.',
+        });
+      }
+    } catch (err) {
+      setErrorNonce((n) => n + 1);
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Illegal move.',
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const nextUnsolvedPuzzle = () => {
+    if (!activePuzzle || puzzles.length === 0) return;
+    const idx = puzzles.findIndex((p) => p.slug === activePuzzle.slug);
+    const next = puzzles[(idx + 1) % puzzles.length];
+    selectPuzzle(next);
+  };
+
+  return (
+    <div className="mx-auto w-full max-w-7xl px-4 py-5 pb-24 lg:py-7 lg:pb-8">
+      {/* Header & Streak Stats */}
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <div className="flex items-center gap-2">
+            <PuzzleIcon className="h-5 w-5 text-[#8B5CF6]" />
+            <h1 className="text-xl font-extrabold tracking-tight text-[var(--pc-text)]">
+              Tactical Puzzles
+            </h1>
+          </div>
+          <p className="mt-0.5 text-xs text-[var(--pc-text-muted)]">
+            Engine-verified wall barricades, jump geometry, and multi-move combinations.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2">
+            <Flame className="h-4 w-4 text-amber-400" />
+            <div>
+              <div className="font-mono-num text-xs font-extrabold text-amber-200">
+                {stats.daily_streak} Day Streak
+              </div>
+              <div className="text-[10px] text-amber-300/80">Best: {stats.best_streak}</div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 rounded-xl border border-[var(--pc-border)] bg-[var(--pc-surface)] px-3.5 py-2">
+            <Trophy className="h-4 w-4 text-[#22D3EE]" />
+            <div>
+              <div className="font-mono-num text-xs font-extrabold text-[var(--pc-text)]">
+                Rating {stats.puzzle_rating}
+              </div>
+              <div className="text-[10px] text-[var(--pc-text-muted)]">{stats.solved_count} solved</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
+        {/* Left: Interactive Puzzle Board */}
+        <div className="space-y-4">
+          {activePuzzle && boardState ? (
+            <>
+              <div className="rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-4">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {activePuzzle.is_daily && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-amber-300">
+                          <Sparkles className="h-3 w-3" /> Daily Challenge
+                        </span>
+                      )}
+                      <span className="rounded-full bg-[#8B5CF6]/15 px-2.5 py-0.5 text-[10px] font-bold uppercase text-[#A78BFA]">
+                        {activePuzzle.difficulty}
+                      </span>
+                      <span className="font-mono-num text-[11px] font-bold text-[var(--pc-text-muted)]">
+                        #{activePuzzle.rating}
+                      </span>
+                    </div>
+                    <h2 className="mt-1.5 text-base font-extrabold text-[var(--pc-text)]">
+                      {activePuzzle.title}
+                    </h2>
+                    <p className="mt-0.5 text-xs text-[var(--pc-text-muted)]">
+                      {activePuzzle.description}
+                    </p>
+                  </div>
+                  <div className="font-mono-num rounded-lg bg-[var(--pc-elevated)] px-2.5 py-1 text-[11px] font-bold text-[var(--pc-text)]">
+                    Step {Math.min(stepIndex + 1, activePuzzle.total_steps)} / {activePuzzle.total_steps}
+                  </div>
+                </div>
+              </div>
+
+              <GameBoard
+                game={boardState}
+                inputMode={inputMode}
+                pendingWall={pendingWall}
+                onMove={handlePuzzleMove}
+                onSelectPendingWall={setPendingWall}
+                onSetInputMode={setInputMode}
+                disabled={solvedNow || submitting}
+                errorNonce={errorNonce}
+              />
+
+              {/* Dedicated Wall Placement & Hint Controls (Desktop + Mobile Touch) */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-3">
+                <div className="flex items-center gap-1.5">
+                  {(
+                    [
+                      { id: 'pawn', label: 'Move Pawn' },
+                      { id: 'wall_H', label: 'H-Wall' },
+                      { id: 'wall_V', label: 'V-Wall' },
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => {
+                        setInputMode(m.id);
+                        setPendingWall(null);
+                      }}
+                      className={`rounded-xl px-3 py-2 text-xs font-bold transition ${
+                        inputMode === m.id
+                          ? 'bg-[#8B5CF6] text-white'
+                          : 'bg-[var(--pc-elevated)] text-[var(--pc-text-muted)] hover:text-[var(--pc-text)]'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                  {pendingWall && (
+                    <button
+                      type="button"
+                      onClick={() => handlePuzzleMove({ type: 'wall', wall: pendingWall })}
+                      className="rounded-xl bg-emerald-500 px-3 py-2 text-xs font-bold text-slate-950"
+                    >
+                      Confirm Wall
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="puzzle-hint-btn"
+                    onClick={() => setShowHint(true)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs font-bold text-amber-300"
+                  >
+                    <Lightbulb className="h-3.5 w-3.5" /> Hint
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selectPuzzle(activePuzzle)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--pc-border)] bg-[var(--pc-elevated)] px-3 py-2 text-xs font-bold text-[var(--pc-text-muted)] hover:text-[var(--pc-text)]"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" /> Reset
+                  </button>
+                </div>
+              </div>
+
+              {showHint && !solvedNow && (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
+                  <strong className="font-bold">Hint:</strong> {activePuzzle.hint}
+                </div>
+              )}
+
+              {feedback && (
+                <div
+                  data-testid="puzzle-feedback"
+                  className={`rounded-2xl border p-4 text-xs leading-relaxed ${
+                    feedback.type === 'success'
+                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                      : feedback.type === 'error'
+                        ? 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+                        : 'border-cyan-500/40 bg-cyan-500/10 text-cyan-200'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      {feedback.type === 'success' && (
+                        <div className="mb-1 flex items-center gap-1.5 text-sm font-extrabold text-emerald-300">
+                          <CheckCircle2 className="h-4 w-4" /> Puzzle Solved!
+                        </div>
+                      )}
+                      <p>{feedback.text}</p>
+                    </div>
+                    {solvedNow && (
+                      <button
+                        type="button"
+                        onClick={nextUnsolvedPuzzle}
+                        className="shrink-0 rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400"
+                      >
+                        Next Puzzle →
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-10 text-center text-sm text-[var(--pc-text-muted)]">
+              {loading ? 'Loading tactical puzzles…' : 'No puzzles match the selected filters.'}
+            </div>
+          )}
+        </div>
+
+        {/* Right: Filters & Puzzle Catalog */}
+        <div className="space-y-4">
+          <div className="rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-4">
+            <div className="mb-2 text-[11px] font-bold uppercase tracking-wider text-[var(--pc-text-muted)]">
+              Difficulty
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {DIFFICULTIES.map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => setDifficulty(d)}
+                  className={`rounded-lg px-2.5 py-1 text-[11px] font-bold capitalize transition ${
+                    difficulty === d
+                      ? 'bg-[#8B5CF6] text-white'
+                      : 'bg-[var(--pc-elevated)] text-[var(--pc-text-muted)] hover:text-[var(--pc-text)]'
+                  }`}
+                >
+                  {d}
+                </button>
+              ))}
+            </div>
+
+            <div className="mt-3 mb-2 text-[11px] font-bold uppercase tracking-wider text-[var(--pc-text-muted)]">
+              Tactical Theme
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {CATEGORIES.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => setCategory(c.id)}
+                  className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                    category === c.id
+                      ? 'bg-[#22D3EE]/20 text-[#22D3EE] ring-1 ring-[#22D3EE]/40'
+                      : 'bg-[var(--pc-elevated)] text-[var(--pc-text-muted)] hover:text-[var(--pc-text)]'
+                  }`}
+                >
+                  {c.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-4">
+            <h3 className="mb-3 text-sm font-bold text-[var(--pc-text)]">
+              Puzzle Library ({puzzles.length})
+            </h3>
+            <div className="max-h-[460px] space-y-2 overflow-y-auto pr-1">
+              {puzzles.map((p) => {
+                const isSelected = activePuzzle?.slug === p.slug;
+                return (
+                  <button
+                    key={p.slug}
+                    type="button"
+                    data-testid={`puzzle-item-${p.slug}`}
+                    onClick={() => selectPuzzle(p)}
+                    className={`flex w-full items-center justify-between rounded-xl border p-3 text-left transition ${
+                      isSelected
+                        ? 'border-[#8B5CF6]/60 bg-[#8B5CF6]/15'
+                        : 'border-[var(--pc-border)] bg-[var(--pc-bg)]/50 hover:border-[#8B5CF6]/30'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-xs font-bold text-[var(--pc-text)]">
+                          {p.title}
+                        </span>
+                        {p.is_daily && (
+                          <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-extrabold text-amber-300">
+                            DAILY
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 flex items-center gap-2 text-[10px] capitalize text-[var(--pc-text-muted)]">
+                        <span>{p.difficulty}</span>
+                        <span>·</span>
+                        <span>{p.total_steps} move{p.total_steps > 1 ? 's' : ''}</span>
+                        <span>·</span>
+                        <span className="font-mono-num">{p.rating}</span>
+                      </div>
+                    </div>
+                    {p.solved ? (
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                    ) : (
+                      <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[var(--pc-elevated)]" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
