@@ -185,16 +185,23 @@ export interface OnlineMatchDTO {
   winner_seat: number | null;
   win_reason: string | null;
   is_public_replay?: boolean;
+  spectator_count?: number;
+  state_checksum?: string;
   created_at: string;
 }
 
 export interface LiveMatchSummaryDTO {
   id: string;
   mode: string;
+  status?: string;
   player_count?: number;
   board_size: number;
+  time_control_sec?: number;
+  increment_sec?: number;
   ply: number;
+  spectator_count?: number;
   players: PlayerProfileDTO[];
+  created_at?: string;
   updated_at: string;
 }
 
@@ -214,7 +221,11 @@ export interface MatchHistoryItemDTO {
 
 export interface LobbyStatsDTO {
   online_players: number;
+  players_in_game?: number;
   active_matches_count: number;
+  players_searching?: number;
+  open_rooms_total?: number;
+  live_matches_total?: number;
   open_rooms: RoomDTO[];
   live_matches: LiveMatchSummaryDTO[];
 }
@@ -319,6 +330,7 @@ async function request<T>(
     method?: string;
     body?: unknown;
     token?: string | null;
+    signal?: AbortSignal;
   } = {}
 ): Promise<T> {
   const headers: Record<string, string> = {
@@ -332,6 +344,7 @@ async function request<T>(
     method: options.method ?? 'GET',
     headers,
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    signal: options.signal,
   });
 
   const data = await res.json().catch(() => ({}));
@@ -370,6 +383,13 @@ export const api = {
 
   me: (token: string) =>
     request<{ profile: PlayerProfileDTO }>('/auth/me/', { token }),
+
+  updateMe: (token: string, patch: { display_name?: string; avatar_color?: string }) =>
+    request<{ profile: PlayerProfileDTO }>('/auth/me/', {
+      method: 'PATCH',
+      token,
+      body: patch,
+    }),
 
   publicStatus: () => request<PublicStatusDTO>('/auth/public-status/'),
 
@@ -429,8 +449,18 @@ export const api = {
   },
 
   // Lobby & Rooms
-  lobbyStats: (token?: string | null) =>
-    request<LobbyStatsDTO>('/games/lobby/', { token }),
+  lobbyStats: (
+    token?: string | null,
+    opts?: { q?: string; mode?: string; limit?: number; offset?: number; signal?: AbortSignal }
+  ) => {
+    const params = new URLSearchParams();
+    if (opts?.q?.trim()) params.set('q', opts.q.trim());
+    if (opts?.mode && opts.mode !== 'all') params.set('mode', opts.mode);
+    if (opts?.limit) params.set('limit', String(opts.limit));
+    if (opts?.offset) params.set('offset', String(opts.offset));
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    return request<LobbyStatsDTO>(`/games/lobby/${qs}`, { token, signal: opts?.signal });
+  },
 
   createRoom: (
     token: string,

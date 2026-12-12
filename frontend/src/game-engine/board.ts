@@ -1,5 +1,18 @@
 import type { GoalEdge, PathResult, Position, Wall } from './types';
 
+// Reusable zero-allocation BFS scratch buffers (max board size is 11x11 = 121 cells)
+const MAX_CELLS = 121;
+const bfsVisited = new Uint32Array(MAX_CELLS);
+const bfsQueueRow = new Int8Array(MAX_CELLS);
+const bfsQueueCol = new Int8Array(MAX_CELLS);
+const bfsQueueDist = new Int16Array(MAX_CELLS);
+let bfsStamp = 1;
+
+const DIRS_TOP: readonly [number, number][] = [[-1, 0], [0, -1], [0, 1], [1, 0]];
+const DIRS_BOTTOM: readonly [number, number][] = [[1, 0], [0, -1], [0, 1], [-1, 0]];
+const DIRS_LEFT: readonly [number, number][] = [[0, -1], [-1, 0], [1, 0], [0, 1]];
+const DIRS_RIGHT: readonly [number, number][] = [[0, 1], [-1, 0], [1, 0], [0, -1]];
+
 /**
  * Fast bitmask/lookup helper for wall blocking between two orthogonally adjacent cells.
  * Walls are stored at intersections (row, col) with 0 <= row < boardSize - 1 and 0 <= col < boardSize - 1.
@@ -40,39 +53,41 @@ export function isWallBlockingStep(
   const dc = toCol - fromCol;
 
   if (dr === -1 && dc === 0) {
-    // Moving UP: crosses horizontal edge at wallRow = toRow
     const wr = toRow;
     if (wr < 0 || wr >= dim) return false;
-    const leftBlocked = fromCol - 1 >= 0 && horizontal[wr * dim + (fromCol - 1)] === 1;
-    const rightBlocked = fromCol < dim && horizontal[wr * dim + fromCol] === 1;
-    return leftBlocked || rightBlocked;
+    const base = wr * dim;
+    return (
+      (fromCol > 0 && horizontal[base + fromCol - 1] === 1) ||
+      (fromCol < dim && horizontal[base + fromCol] === 1)
+    );
   }
 
   if (dr === 1 && dc === 0) {
-    // Moving DOWN: crosses horizontal edge at wallRow = fromRow
     const wr = fromRow;
     if (wr < 0 || wr >= dim) return false;
-    const leftBlocked = fromCol - 1 >= 0 && horizontal[wr * dim + (fromCol - 1)] === 1;
-    const rightBlocked = fromCol < dim && horizontal[wr * dim + fromCol] === 1;
-    return leftBlocked || rightBlocked;
+    const base = wr * dim;
+    return (
+      (fromCol > 0 && horizontal[base + fromCol - 1] === 1) ||
+      (fromCol < dim && horizontal[base + fromCol] === 1)
+    );
   }
 
   if (dr === 0 && dc === -1) {
-    // Moving LEFT: crosses vertical edge at wallCol = toCol
     const wc = toCol;
     if (wc < 0 || wc >= dim) return false;
-    const topBlocked = fromRow - 1 >= 0 && vertical[(fromRow - 1) * dim + wc] === 1;
-    const bottomBlocked = fromRow < dim && vertical[fromRow * dim + wc] === 1;
-    return topBlocked || bottomBlocked;
+    return (
+      (fromRow > 0 && vertical[(fromRow - 1) * dim + wc] === 1) ||
+      (fromRow < dim && vertical[fromRow * dim + wc] === 1)
+    );
   }
 
   if (dr === 0 && dc === 1) {
-    // Moving RIGHT: crosses vertical edge at wallCol = fromCol
     const wc = fromCol;
     if (wc < 0 || wc >= dim) return false;
-    const topBlocked = fromRow - 1 >= 0 && vertical[(fromRow - 1) * dim + wc] === 1;
-    const bottomBlocked = fromRow < dim && vertical[fromRow * dim + wc] === 1;
-    return topBlocked || bottomBlocked;
+    return (
+      (fromRow > 0 && vertical[(fromRow - 1) * dim + wc] === 1) ||
+      (fromRow < dim && vertical[fromRow * dim + wc] === 1)
+    );
   }
 
   return true;
@@ -92,7 +107,7 @@ export function isGoalPosition(row: number, col: number, goalEdge: GoalEdge, boa
 }
 
 /**
- * Fast BFS returning shortest distance to goal edge (or -1 if unreachable).
+ * Zero-allocation stamped BFS returning shortest distance to goal edge (or -1 if unreachable).
  * Used heavily by wall validation and AI evaluation.
  */
 export function shortestPathDistance(
@@ -106,36 +121,36 @@ export function shortestPathDistance(
     return 0;
   }
 
-  const total = boardSize * boardSize;
-  const visited = new Uint8Array(total);
-  const queueRow = new Int8Array(total);
-  const queueCol = new Int8Array(total);
-  const queueDist = new Int16Array(total);
+  bfsStamp++;
+  if (bfsStamp === 0xffffffff) {
+    bfsVisited.fill(0);
+    bfsStamp = 1;
+  }
+  const stamp = bfsStamp;
 
   let head = 0;
   let tail = 0;
 
   const startIdx = start.row * boardSize + start.col;
-  visited[startIdx] = 1;
-  queueRow[tail] = start.row;
-  queueCol[tail] = start.col;
-  queueDist[tail] = 0;
+  bfsVisited[startIdx] = stamp;
+  bfsQueueRow[tail] = start.row;
+  bfsQueueCol[tail] = start.col;
+  bfsQueueDist[tail] = 0;
   tail++;
 
-  // Order directions slightly favoring goal edge for earlier hits
-  const dirs: readonly [number, number][] =
+  const dirs =
     goalEdge === 'TOP'
-      ? [[-1, 0], [0, -1], [0, 1], [1, 0]]
+      ? DIRS_TOP
       : goalEdge === 'BOTTOM'
-        ? [[1, 0], [0, -1], [0, 1], [-1, 0]]
+        ? DIRS_BOTTOM
         : goalEdge === 'LEFT'
-          ? [[0, -1], [-1, 0], [1, 0], [0, 1]]
-          : [[0, 1], [-1, 0], [1, 0], [0, -1]];
+          ? DIRS_LEFT
+          : DIRS_RIGHT;
 
   while (head < tail) {
-    const r = queueRow[head];
-    const c = queueCol[head];
-    const d = queueDist[head];
+    const r = bfsQueueRow[head];
+    const c = bfsQueueCol[head];
+    const d = bfsQueueDist[head];
     head++;
 
     for (let i = 0; i < 4; i++) {
@@ -144,7 +159,7 @@ export function shortestPathDistance(
       if (nr < 0 || nr >= boardSize || nc < 0 || nc >= boardSize) continue;
 
       const nIdx = nr * boardSize + nc;
-      if (visited[nIdx]) continue;
+      if (bfsVisited[nIdx] === stamp) continue;
 
       if (isWallBlockingStep(r, c, nr, nc, boardSize, horizontal, vertical)) continue;
 
@@ -152,10 +167,10 @@ export function shortestPathDistance(
         return d + 1;
       }
 
-      visited[nIdx] = 1;
-      queueRow[tail] = nr;
-      queueCol[tail] = nc;
-      queueDist[tail] = d + 1;
+      bfsVisited[nIdx] = stamp;
+      bfsQueueRow[tail] = nr;
+      bfsQueueCol[tail] = nc;
+      bfsQueueDist[tail] = d + 1;
       tail++;
     }
   }
@@ -215,7 +230,7 @@ export function findShortestPath(
       parent[nIdx] = curr;
       if (isGoalPosition(nr, nc, goalEdge, boardSize)) {
         goalIdx = nIdx;
-        head = tail; // break outer loop
+        head = tail;
         break;
       }
       queue[tail++] = nIdx;

@@ -12,6 +12,7 @@ interface AuthState {
   register: (username: string, password: string, displayName?: string) => Promise<boolean>;
   login: (username: string, password: string) => Promise<boolean>;
   continueAsGuest: (displayName?: string) => Promise<boolean>;
+  setPlayerIdentity: (displayName: string, avatarColor?: string) => Promise<boolean>;
   ensureSession: () => Promise<string | null>;
   refreshProfile: () => Promise<void>;
   logout: () => Promise<void>;
@@ -65,7 +66,41 @@ export const useAuthStore = create<AuthState>()(
         } catch (err) {
           set({
             loading: false,
-            error: err instanceof Error ? err.message : 'Could not start guest session.',
+            error: err instanceof Error ? err.message : 'Could not start session.',
+          });
+          return false;
+        }
+      },
+
+      setPlayerIdentity: async (displayName, avatarColor) => {
+        const clean = displayName.trim();
+        if (clean.length < 2 || clean.length > 24) {
+          set({ error: 'Name must be between 2 and 24 characters.' });
+          return false;
+        }
+        set({ loading: true, error: null });
+        try {
+          const existingToken = get().token;
+          if (existingToken) {
+            const res = await api.updateMe(existingToken, {
+              display_name: clean,
+              ...(avatarColor ? { avatar_color: avatarColor } : {}),
+            });
+            set({ profile: res.profile, loading: false });
+            return true;
+          }
+          const created = await api.createGuest(clean);
+          if (avatarColor) {
+            const updated = await api.updateMe(created.token, { avatar_color: avatarColor });
+            set({ token: created.token, profile: updated.profile, loading: false });
+          } else {
+            set({ token: created.token, profile: created.profile, loading: false });
+          }
+          return true;
+        } catch (err) {
+          set({
+            loading: false,
+            error: err instanceof Error ? err.message : 'Could not update player name.',
           });
           return false;
         }

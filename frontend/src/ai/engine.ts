@@ -1,12 +1,13 @@
 import {
   applyMove,
   buildWallLookup,
+  computeZobristHash,
   getLegalPawnMoves,
   shortestPathDistance,
   validateMove,
 } from '../game-engine';
 import type { GameState, MoveAction } from '../game-engine/types';
-import { evaluateState, generateCandidateMoves, hashGameState } from './evaluate';
+import { evaluateState, generateCandidateMoves } from './evaluate';
 import type { AIDifficulty, AIResult } from './types';
 
 interface TTEntry {
@@ -16,18 +17,8 @@ interface TTEntry {
   bestMove?: MoveAction;
 }
 
-class SearchContext {
-  nodes = 0;
-  deadline = Infinity;
-  aborted = false;
-  tt = new Map<string, TTEntry>();
-
-  isTimedOut(): boolean {
-    if (this.nodes % 64 === 0 && performance.now() >= this.deadline) {
-      this.aborted = true;
-    }
-    return this.aborted;
-  }
+function moveKey(m: MoveAction): string {
+  return m.type === 'pawn' ? `P:${m.to.row},${m.to.col}` : `W:${m.wall.row},${m.wall.col},${m.wall.orientation}`;
 }
 
 function sameMove(a: MoveAction | undefined, b: MoveAction): boolean {
@@ -45,9 +36,69 @@ function sameMove(a: MoveAction | undefined, b: MoveAction): boolean {
   return false;
 }
 
+class SearchContext {
+  nodes = 0;
+  ttHits = 0;
+  deadline = Infinity;
+  aborted = false;
+  tt = new Map<bigint, TTEntry>();
+  killers: Array<[MoveAction | undefined, MoveAction | undefined]> = Array.from(
+    { length: 16 },
+    () => [undefined, undefined]
+  );
+  history = new Map<string, number>();
+
+  isTimedOut(): boolean {
+    if ((this.nodes & 63) === 0 && performance.now() >= this.deadline) {
+      this.aborted = true;
+    }
+    return this.aborted;
+  }
+
+  recordKiller(ply: number, move: MoveAction): void {
+    if (ply < 0 || ply >= this.killers.length) return;
+    const slot = this.killers[ply];
+    if (!sameMove(slot[0], move)) {
+      slot[1] = slot[0];
+      slot[0] = move;
+    }
+  }
+
+  recordHistory(move: MoveAction, depth: number): void {
+    const k = moveKey(move);
+    this.history.set(k, (this.history.get(k) ?? 0) + depth * depth);
+  }
+}
+
+function orderMoves(
+  candidates: MoveAction[],
+  ttBestMove: MoveAction | undefined,
+  ply: number,
+  ctx: SearchContext
+): void {
+  const killerSlot = ply >= 0 && ply < ctx.killers.length ? ctx.killers[ply] : undefined;
+  const k1 = killerSlot?.[0];
+  const k2 = killerSlot?.[1];
+
+  const priority = (m: MoveAction, idx: number): number => {
+    if (ttBestMove && sameMove(ttBestMove, m)) return 1_000_000;
+    if (k1 && sameMove(k1, m)) return 500_000;
+    if (k2 && sameMove(k2, m)) return 400_000;
+    const hist = ctx.history.get(moveKey(m)) ?? 0;
+    return hist * 10 - idx;
+  };
+
+  const indexed = candidates.map((m, idx) => ({ m, p: priority(m, idx) }));
+  indexed.sort((a, b) => b.p - a.p);
+  for (let i = 0; i < indexed.length; i++) {
+    candidates[i] = indexed[i].m;
+  }
+}
+
 function alphaBeta(
   state: GameState,
   depth: number,
+  ply: number,
   alpha: number,
   beta: number,
   maximizingPlayerId: number,
@@ -60,20 +111,21 @@ function alphaBeta(
     return { score: evaluateState(state, maximizingPlayerId) };
   }
 
-  if (depth === 0 || state.status === 'finished') {
+  if (depth <= 0 || state.status === 'finished') {
     return { score: evaluateState(state, maximizingPlayerId) };
   }
 
   const origAlpha = alpha;
   const origBeta = beta;
-  const key = useTT ? hashGameState(state) : '';
+  const hash = useTT ? computeZobristHash(state) : 0n;
   let ttBestMove: MoveAction | undefined;
 
   if (useTT) {
-    const entry = ctx.tt.get(key);
+    const entry = ctx.tt.get(hash);
     if (entry) {
       ttBestMove = entry.bestMove;
       if (entry.depth >= depth) {
+        ctx.ttHits++;
         if (entry.flag === 'EXACT') return { score: entry.score, bestMove: entry.bestMove };
         if (entry.flag === 'LOWER') alpha = Math.max(alpha, entry.score);
         else if (entry.flag === 'UPPER') beta = Math.min(beta, entry.score);
@@ -87,13 +139,8 @@ function alphaBeta(
     return { score: evaluateState(state, maximizingPlayerId) };
   }
 
-  // PV move ordering: try transposition table best move first
-  if (ttBestMove) {
-    const idx = candidates.findIndex((m) => sameMove(ttBestMove, m));
-    if (idx > 0) {
-      const [pv] = candidates.splice(idx, 1);
-      candidates.unshift(pv);
-    }
+  if (useTT || ply > 0) {
+    orderMoves(candidates, ttBestMove, ply, ctx);
   }
 
   const isMaximizing = state.currentPlayerIndex === maximizingPlayerId;
@@ -105,6 +152,7 @@ function alphaBeta(
     const { score } = alphaBeta(
       nextState,
       depth - 1,
+      ply + 1,
       alpha,
       beta,
       maximizingPlayerId,
@@ -129,7 +177,11 @@ function alphaBeta(
       beta = Math.min(beta, bestScore);
     }
 
-    if (beta <= alpha) break;
+    if (beta <= alpha) {
+      ctx.recordKiller(ply, move);
+      ctx.recordHistory(move, depth);
+      break;
+    }
   }
 
   if (useTT && !ctx.aborted) {
@@ -137,13 +189,91 @@ function alphaBeta(
     if (bestScore <= origAlpha) flag = 'UPPER';
     else if (bestScore >= origBeta) flag = 'LOWER';
 
-    if (ctx.tt.size > 25000) {
+    if (ctx.tt.size > 40_000) {
       ctx.tt.clear();
     }
-    ctx.tt.set(key, { depth, score: bestScore, flag, bestMove });
+    ctx.tt.set(hash, { depth, score: bestScore, flag, bestMove });
   }
 
   return { score: bestScore, bestMove };
+}
+
+/**
+ * 4-Player MaxN search (each active player maximizes their own evaluation vector).
+ * Exported for direct benchmarking against Paranoid Alpha-Beta in 4-player Arena.
+ */
+export function maxNSearch(
+  state: GameState,
+  depth: number,
+  ctx: SearchContext,
+  maxWallsPerNode = 6
+): { scores: number[]; bestMove?: MoveAction } {
+  ctx.nodes++;
+  if (depth <= 0 || state.status === 'finished' || ctx.isTimedOut()) {
+    return {
+      scores: state.players.map((p) =>
+        p.eliminated ? -9999 : evaluateState(state, p.id)
+      ),
+    };
+  }
+
+  const activeId = state.currentPlayerIndex;
+  const candidates = generateCandidateMoves(state, maxWallsPerNode);
+  if (candidates.length === 0) {
+    return {
+      scores: state.players.map((p) =>
+        p.eliminated ? -9999 : evaluateState(state, p.id)
+      ),
+    };
+  }
+
+  let bestMove = candidates[0];
+  let bestScores: number[] | null = null;
+
+  for (const move of candidates) {
+    const next = applyMove(state, move, 0);
+    const { scores } = maxNSearch(next, depth - 1, ctx, Math.max(3, maxWallsPerNode - 3));
+    if (ctx.aborted) break;
+    if (!bestScores || scores[activeId] > bestScores[activeId]) {
+      bestScores = scores;
+      bestMove = move;
+    }
+  }
+
+  return {
+    scores: bestScores ?? state.players.map((p) => (p.eliminated ? -9999 : evaluateState(state, p.id))),
+    bestMove,
+  };
+}
+
+/**
+ * 4-Player Paranoid Alpha-Beta search (treats all opponents as a coalition minimizing our score).
+ * Supports full alpha-beta pruning & transposition tables for significantly deeper search.
+ */
+export function paranoidSearch(
+  state: GameState,
+  maxDepth: number,
+  timeBudgetMs: number
+): { move?: MoveAction; score: number; depthReached: number; nodes: number } {
+  const currentId = state.currentPlayerIndex;
+  const ctx = new SearchContext();
+  ctx.deadline = performance.now() + timeBudgetMs;
+  let bestMove: MoveAction | undefined;
+  let bestScore = 0;
+  let depthReached = 1;
+
+  for (let d = 1; d <= maxDepth; d++) {
+    const res = alphaBeta(state, d, 0, -Infinity, Infinity, currentId, ctx, true, 8);
+    if (ctx.aborted) break;
+    if (res.bestMove) {
+      bestMove = res.bestMove;
+      bestScore = res.score;
+      depthReached = d;
+    }
+    if (Math.abs(bestScore) > 9000) break;
+  }
+
+  return { move: bestMove, score: bestScore, depthReached, nodes: ctx.nodes };
 }
 
 function chooseBeginnerMove(state: GameState): MoveAction {
@@ -164,7 +294,6 @@ function chooseBeginnerMove(state: GameState): MoveAction {
     return { type: 'pawn', to: sorted[0] };
   }
 
-  // 84% chance to take a reasonable pawn move without becoming frustratingly hard
   if (sorted.length > 0 && (Math.random() < 0.84 || currentPlayer.wallsRemaining === 0)) {
     const pickIdx = Math.random() < 0.65 ? 0 : Math.floor(Math.random() * sorted.length);
     return { type: 'pawn', to: sorted[pickIdx] };
@@ -219,7 +348,8 @@ function chooseCasualMove(state: GameState): { move: MoveAction; score: number }
 }
 
 /**
- * Computes a guaranteed-legal AI move for the given difficulty level.
+ * Computes a guaranteed-legal AI move for PathBot 2.0 across 5 distinct difficulty levels
+ * in both 2-player and 4-player modes.
  */
 export function computeAIMove(
   state: GameState,
@@ -229,6 +359,7 @@ export function computeAIMove(
 ): AIResult {
   const start = performance.now();
   const currentId = state.currentPlayerIndex;
+  const isFourPlayer = state.players.length === 4;
 
   let chosenMove: MoveAction | undefined;
   let depthReached = 1;
@@ -242,37 +373,55 @@ export function computeAIMove(
     const res = chooseCasualMove(state);
     chosenMove = res.move;
     evaluation = res.score;
+  } else if (isFourPlayer) {
+    // Benchmarked Paranoid Alpha-Beta with Zobrist TT for 4-player Arena
+    const maxDepth = difficulty === 'intermediate' ? 2 : 3;
+    const budget = difficulty === 'intermediate' ? Math.min(timeBudgetMs, 450) : Math.min(timeBudgetMs, 850);
+    const res = paranoidSearch(state, maxDepth, budget);
+    chosenMove = res.move;
+    evaluation = res.score;
+    depthReached = res.depthReached;
+    nodesEvaluated = res.nodes;
   } else if (difficulty === 'intermediate') {
     const ctx = new SearchContext();
     ctx.deadline = start + Math.min(timeBudgetMs, 450);
-    const res = alphaBeta(state, 2, -Infinity, Infinity, currentId, ctx, false, 10);
+    const res = alphaBeta(state, 2, 0, -Infinity, Infinity, currentId, ctx, false, 10);
     chosenMove = res.bestMove;
     evaluation = res.score;
     depthReached = 2;
     nodesEvaluated = ctx.nodes;
   } else if (difficulty === 'advanced') {
+    // Level 4: Iterative Deepening + Zobrist TT + PV + Killer/History heuristics
     const ctx = new SearchContext();
-    ctx.deadline = start + Math.min(timeBudgetMs, 850);
-    const res = alphaBeta(state, 3, -Infinity, Infinity, currentId, ctx, false, 12);
-    chosenMove = res.bestMove;
-    evaluation = res.score;
-    depthReached = 3;
-    nodesEvaluated = ctx.nodes;
-  } else {
-    // Expert: Iterative deepening + Transposition Table + time budget
-    const ctx = new SearchContext();
-    ctx.deadline = start + timeBudgetMs;
+    ctx.deadline = start + Math.min(timeBudgetMs, 750);
     const maxDepth = 4;
-
     for (let depth = 1; depth <= maxDepth; depth++) {
-      const res = alphaBeta(state, depth, -Infinity, Infinity, currentId, ctx, true, 16);
+      const res = alphaBeta(state, depth, 0, -Infinity, Infinity, currentId, ctx, true, 12);
       if (ctx.aborted) break;
       if (res.bestMove) {
         chosenMove = res.bestMove;
         evaluation = res.score;
         depthReached = depth;
       }
-      if (Math.abs(evaluation) > 9000) break; // Forced win/loss found
+      if (Math.abs(evaluation) > 9000) break;
+    }
+    nodesEvaluated = ctx.nodes;
+  } else {
+    // Level 5 Expert: Iterative Deepening (up to depth 5) + Zobrist TT + PV + Killer/History + Dynamic budget
+    const dynamicBudget = state.ply < 4 ? Math.min(timeBudgetMs, 650) : timeBudgetMs;
+    const ctx = new SearchContext();
+    ctx.deadline = start + dynamicBudget;
+    const maxDepth = 5;
+
+    for (let depth = 1; depth <= maxDepth; depth++) {
+      const res = alphaBeta(state, depth, 0, -Infinity, Infinity, currentId, ctx, true, 16);
+      if (ctx.aborted) break;
+      if (res.bestMove) {
+        chosenMove = res.bestMove;
+        evaluation = res.score;
+        depthReached = depth;
+      }
+      if (Math.abs(evaluation) > 9000) break;
     }
     nodesEvaluated = ctx.nodes;
   }

@@ -154,7 +154,7 @@ interface PawnDragState {
   hoveredCell: Position | null;
 }
 
-export const GameBoard: React.FC<GameBoardProps> = ({
+const GameBoardInner: React.FC<GameBoardProps> = ({
   game,
   inputMode,
   pendingWall,
@@ -778,6 +778,10 @@ export const GameBoard: React.FC<GameBoardProps> = ({
         }}
       >
         <defs>
+          <radialGradient id="pc-board-vignette" cx="50%" cy="42%" r="65%">
+            <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.035" />
+            <stop offset="100%" stopColor="#000000" stopOpacity="0.18" />
+          </radialGradient>
           {boardTexture === 'grid' && (
             <pattern id={patternId} width="16" height="16" patternUnits="userSpaceOnUse">
               <path d="M 16 0 L 0 0 0 16" fill="none" stroke="rgba(255,255,255,0.05)" strokeWidth="1" />
@@ -796,6 +800,10 @@ export const GameBoard: React.FC<GameBoardProps> = ({
             </pattern>
           )}
         </defs>
+
+        {!highContrast && (
+          <rect x={0} y={0} width={viewSize} height={viewSize} fill="url(#pc-board-vignette)" pointerEvents="none" />
+        )}
 
         {boardTexture !== 'smooth' && (
           <rect x={0} y={0} width={viewSize} height={viewSize} fill={`url(#${patternId})`} pointerEvents="none" />
@@ -1070,3 +1078,5 @@ export const GameBoard: React.FC<GameBoardProps> = ({
     </div>
   );
 };
+
+export const GameBoard = React.memo(GameBoardInner);

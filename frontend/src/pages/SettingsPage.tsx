@@ -26,6 +26,7 @@ import { soundManager, type SoundPackId } from '../services/sound';
 import { usePwaStore } from '../stores/usePwaStore';
 import { createInitialState } from '../game-engine';
 import { GameBoard } from '../components/GameBoard';
+import { StrategySandbox } from '../components/StrategySandbox';
 
 const PAWN_SHAPES: { id: PawnShapeId; label: string }[] = [
   { id: 'orb', label: 'Classic Orb' },
@@ -61,9 +62,20 @@ const ANIMATION_LEVELS: { id: AnimationIntensity; label: string }[] = [
   { id: 'off', label: 'Reduced / Off' },
 ];
 
-export const SettingsPage: React.FC = () => {
+interface SettingsPageProps {
+  initialSection?: 'studio' | 'preferences' | 'sandbox';
+  onLaunchCustomMatch?: () => void;
+}
+
+export const SettingsPage: React.FC<SettingsPageProps> = ({
+  initialSection = 'studio',
+  onLaunchCustomMatch,
+}) => {
   const settings = useSettingsStore();
   const { canInstall, isInstalled, promptInstall } = usePwaStore();
+  const [activeTab, setActiveTab] = useState<'studio' | 'sandbox'>(
+    initialSection === 'sandbox' ? 'sandbox' : 'studio'
+  );
 
   const [draft, setDraft] = useState<BoardVisualConfig & { soundPack: SoundPackId }>({
     boardTheme: settings.boardTheme,
@@ -126,16 +138,41 @@ export const SettingsPage: React.FC = () => {
   };
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6 pb-8">
+    <div className="mx-auto max-w-6xl space-y-6 px-4 py-5 pb-10 sm:px-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl font-extrabold tracking-tight text-[var(--pc-text)] flex items-center gap-2.5">
             <Palette className="h-6 w-6 text-[#8B5CF6]" />
-            Board Studio & Preferences
+            Board Studio &amp; Strategy Sandbox
           </h1>
-          <p className="mt-1 text-sm text-[var(--pc-muted)]">
-            Customize themes, pawns, walls, board textures, sound packs, and accessibility. Visual preferences never affect competitive rules.
+          <p className="mt-1 text-sm text-[var(--pc-text-muted)]">
+            Customize themes, pawns, walls, and audio — or build custom 2P/4P tactical boards in the Strategy Sandbox.
           </p>
+          <div className="mt-3 inline-flex rounded-lg border border-[var(--pc-border)] bg-[var(--pc-surface)] p-1">
+            <button
+              type="button"
+              onClick={() => setActiveTab('studio')}
+              className={`rounded-md px-3.5 py-1.5 text-xs font-bold transition ${
+                activeTab === 'studio'
+                  ? 'bg-[#8B5CF6] text-white'
+                  : 'text-[var(--pc-text-muted)] hover:text-[var(--pc-text)]'
+              }`}
+            >
+              Board Studio &amp; Preferences
+            </button>
+            <button
+              type="button"
+              data-testid="sandbox-tab-btn"
+              onClick={() => setActiveTab('sandbox')}
+              className={`rounded-md px-3.5 py-1.5 text-xs font-bold transition ${
+                activeTab === 'sandbox'
+                  ? 'bg-[#22D3EE] text-slate-950'
+                  : 'text-[var(--pc-text-muted)] hover:text-[var(--pc-text)]'
+              }`}
+            >
+              Strategy Sandbox
+            </button>
+          </div>
         </div>
 
         <div className="flex items-center gap-2">
@@ -161,6 +198,9 @@ export const SettingsPage: React.FC = () => {
         </div>
       </div>
 
+      {activeTab === 'sandbox' ? (
+        <StrategySandbox onLaunchMatch={() => onLaunchCustomMatch?.()} />
+      ) : (
       <div className="grid gap-6 lg:grid-cols-[1.1fr_0.9fr]">
         {/* Left: Controls */}
         <div className="space-y-5">
@@ -464,6 +504,7 @@ export const SettingsPage: React.FC = () => {
           </div>
         </div>
       </div>
+      )}
     </div>
   );
 };

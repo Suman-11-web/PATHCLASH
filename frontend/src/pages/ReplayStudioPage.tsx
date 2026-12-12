@@ -18,7 +18,7 @@ import {
   Trophy,
   Unlock,
 } from 'lucide-react';
-import { analyzeMatchReplay, type MoveQuality } from '../ai/analysis';
+import { analyzeMatchReplay, type MatchAnalysisReport, type MoveQuality } from '../ai/analysis';
 import { GameBoard } from '../components/GameBoard';
 import { applyMove, getAllShortestDistances } from '../game-engine';
 import type { GameState } from '../game-engine/types';
@@ -118,13 +118,64 @@ export const ReplayStudioPage: React.FC<ReplayStudioPageProps> = ({
     return states;
   }, [replay, isFourPlayer]);
 
-  const analysis = useMemo(() => {
-    if (!replay || isFourPlayer) return null;
-    const initial = {
-      ...replay.initial_state,
-      moveHistory: [],
-    };
-    return analyzeMatchReplay(initial, replay.moves);
+  const [analysis, setAnalysis] = useState<MatchAnalysisReport | null>(null);
+  const [analyzing, setAnalyzing] = useState(false);
+  const [analysisCancelled, setAnalysisCancelled] = useState(false);
+  const workerRef = React.useRef<Worker | null>(null);
+
+  const cancelWorkerAnalysis = () => {
+    workerRef.current?.terminate();
+    workerRef.current = null;
+    setAnalyzing(false);
+    setAnalysisCancelled(true);
+  };
+
+  useEffect(() => {
+    if (!replay || isFourPlayer || replay.status === 'playing') {
+      setAnalysis(null);
+      setAnalyzing(false);
+      return;
+    }
+    const initial = { ...replay.initial_state, moveHistory: [] };
+    setAnalysisCancelled(false);
+
+    if (typeof Worker !== 'undefined') {
+      setAnalyzing(true);
+      try {
+        const w = new Worker(new URL('../workers/ai.worker.ts', import.meta.url), { type: 'module' });
+        workerRef.current = w;
+        const reqId = `replay-${replay.id}-${Date.now()}`;
+        w.onmessage = (ev: MessageEvent<{ ok: boolean; type?: string; requestId?: string; analysis?: MatchAnalysisReport }>) => {
+          if (ev.data?.type === 'analyze_replay' && ev.data.requestId === reqId) {
+            if (ev.data.ok && ev.data.analysis) {
+              setAnalysis(ev.data.analysis);
+            } else {
+              setAnalysis(analyzeMatchReplay(initial, replay.moves));
+            }
+            setAnalyzing(false);
+            w.terminate();
+            workerRef.current = null;
+          }
+        };
+        w.onerror = () => {
+          setAnalysis(analyzeMatchReplay(initial, replay.moves));
+          setAnalyzing(false);
+          w.terminate();
+          workerRef.current = null;
+        };
+        w.postMessage({ type: 'analyze_replay', requestId: reqId, initialState: initial, moves: replay.moves });
+        return () => {
+          w.terminate();
+          workerRef.current = null;
+        };
+      } catch {
+        setAnalysis(analyzeMatchReplay(initial, replay.moves));
+        setAnalyzing(false);
+      }
+    } else {
+      setAnalysis(analyzeMatchReplay(initial, replay.moves));
+      setAnalyzing(false);
+    }
   }, [replay, isFourPlayer]);
 
   const maxPly = replay?.moves.length ?? 0;
@@ -183,15 +234,46 @@ export const ReplayStudioPage: React.FC<ReplayStudioPageProps> = ({
     window.setTimeout(() => setCopiedLink(false), 1800);
   };
 
-  if (loading) {
+  const fallbackStates = useMemo<GameState[]>(() => {
+    if (!replay || analysis || isFourPlayer) return [];
+    const states: GameState[] = [{ ...replay.initial_state, moveHistory: [] }];
+    let cur = states[0];
+    for (const m of replay.moves) {
+      try {
+        cur = applyMove(cur, m.action);
+      } catch {
+        break;
+      }
+      states.push(cur);
+    }
+    return states;
+  }, [replay, analysis, isFourPlayer]);
+
+  if (loading || (analyzing && !analysis)) {
     return (
-      <div className="mx-auto max-w-6xl px-4 py-12 text-center text-sm text-[var(--pc-text-muted)]">
-        Reconstructing match states &amp; running AI tactical analysis…
+      <div className="mx-auto max-w-lg px-4 py-12 text-center">
+        <div className="pc-panel space-y-3 rounded-xl p-6">
+          <p className="text-sm font-semibold text-[var(--pc-text)]">
+            {loading ? 'Loading match replay…' : 'Running off-thread PathBot tactical analysis…'}
+          </p>
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--pc-elevated)]">
+            <div className="h-full w-2/3 animate-pulse rounded-full bg-[#8B5CF6]" />
+          </div>
+          {analyzing && (
+            <button
+              type="button"
+              onClick={cancelWorkerAnalysis}
+              className="rounded-lg border border-[var(--pc-border)] px-3 py-1.5 text-xs font-semibold text-[var(--pc-text-muted)] hover:text-[var(--pc-text)]"
+            >
+              Cancel Analysis &amp; View Board
+            </button>
+          )}
+        </div>
       </div>
     );
   }
 
-  if (error || !replay || (!isFourPlayer && !analysis)) {
+  if (error || !replay || (!isFourPlayer && !analysis && !analysisCancelled)) {
     return (
       <div className="mx-auto max-w-xl px-4 py-12">
         <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-6 text-center">
@@ -208,7 +290,7 @@ export const ReplayStudioPage: React.FC<ReplayStudioPageProps> = ({
     );
   }
 
-  const stateList = isFourPlayer ? fourPlayerStates : analysis!.states;
+  const stateList = isFourPlayer ? fourPlayerStates : analysis ? analysis.states : fallbackStates;
   const currentBoardState = stateList[Math.min(plyIndex, stateList.length - 1)];
   const currentPlyAnalysis = !isFourPlayer && analysis && plyIndex > 0 ? analysis.plies[plyIndex - 1] : null;
   const fourPlayerDistances = isFourPlayer ? getAllShortestDistances(currentBoardState) : [];
@@ -315,8 +397,8 @@ export const ReplayStudioPage: React.FC<ReplayStudioPageProps> = ({
                         {p.display_name}
                         {isWinner && <Trophy className="h-3.5 w-3.5 text-amber-400" />}
                       </div>
-                      <div className="font-mono-num text-[11px] text-[var(--pc-text-muted)]">
-                        {!isFourPlayer && analysis ? `Accuracy ${analysis.playerAccuracy[seat]}% · ` : ''}
+                      <div className="font-mono-num text-[11px] text-[var(--pc-text-muted)]" title="Heuristic accuracy estimate based on PathBot evaluation">
+                        {!isFourPlayer && analysis ? `Est. Acc ${analysis.playerAccuracy[seat]}% · ` : ''}
                         Walls {currentBoardState.players[seat]?.wallsRemaining ?? 0}
                       </div>
                     </div>
@@ -330,22 +412,64 @@ export const ReplayStudioPage: React.FC<ReplayStudioPageProps> = ({
             })}
           </div>
 
-          {/* Advantage Evaluation Bar */}
-          {showAnalysis && !isFourPlayer && (
-            <div className="rounded-xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-2.5">
-              <div className="mb-1.5 flex items-center justify-between text-[11px] font-semibold">
+          {/* Advantage Evaluation Bar & Interactive Eval Chart */}
+          {showAnalysis && !isFourPlayer && analysis && (
+            <div className="space-y-2.5 rounded-xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-3">
+              <div className="flex items-center justify-between text-[11px] font-semibold">
                 <span className="text-[#A78BFA]">{replay.players[0].display_name}</span>
                 <span className="font-mono-num text-[var(--pc-text-muted)]">
-                  Eval: {rawEval > 0 ? `+${rawEval.toFixed(1)}` : rawEval.toFixed(1)}
+                  Eval: {rawEval > 0 ? `+${rawEval.toFixed(1)}` : rawEval.toFixed(1)} (heuristic)
                 </span>
                 <span className="text-[#22D3EE]">{replay.players[1].display_name}</span>
               </div>
-              <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-[#22D3EE]/70">
+              <div className="flex h-2 w-full overflow-hidden rounded-full bg-[#22D3EE]/70">
                 <div
                   className="h-full bg-[#8B5CF6] transition-all duration-300"
                   style={{ width: `${p0Pct}%` }}
                 />
               </div>
+              {analysis.plies.length > 1 && (
+                <svg
+                  viewBox="0 0 320 56"
+                  className="h-14 w-full cursor-pointer rounded-lg bg-[var(--pc-bg)]/60"
+                  role="img"
+                  aria-label="Position evaluation chart"
+                >
+                  <line x1="0" y1="28" x2="320" y2="28" stroke="rgba(148,163,184,0.22)" strokeDasharray="3 3" />
+                  <polyline
+                    fill="none"
+                    stroke="#8B5CF6"
+                    strokeWidth="2"
+                    points={analysis.plies
+                      .map((p, idx) => {
+                        const x = (idx / Math.max(1, analysis.plies.length - 1)) * 312 + 4;
+                        const clamped = Math.max(-50, Math.min(50, p.evalP0));
+                        const y = 28 - (clamped / 50) * 22;
+                        return `${x},${y}`;
+                      })
+                      .join(' ')}
+                  />
+                  {analysis.plies.map((p, idx) => {
+                    const x = (idx / Math.max(1, analysis.plies.length - 1)) * 312 + 4;
+                    const clamped = Math.max(-50, Math.min(50, p.evalP0));
+                    const y = 28 - (clamped / 50) * 22;
+                    const isCurrent = plyIndex === p.ply;
+                    return (
+                      <circle
+                        key={p.ply}
+                        cx={x}
+                        cy={y}
+                        r={isCurrent ? 4.2 : 2.2}
+                        fill={isCurrent ? '#22D3EE' : '#A78BFA'}
+                        onClick={() => {
+                          setPlaying(false);
+                          setPlyIndex(p.ply);
+                        }}
+                      />
+                    );
+                  })}
+                </svg>
+              )}
             </div>
           )}
 

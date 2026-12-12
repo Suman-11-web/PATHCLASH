@@ -358,8 +358,39 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
             <span className="flex items-center gap-2">
               <Eye className="h-4 w-4" /> Spectating Live Match
             </span>
+            {(match.spectator_count ?? 0) > 0 && (
+              <span className="font-mono-num text-[11px]">{match.spectator_count} watching</span>
+            )}
           </div>
         )}
+
+        {/* Incoming Rematch Request Banner */}
+        {match.status === 'finished' &&
+          !match.is_spectator &&
+          match.rematch_requested_by_seat !== null &&
+          match.rematch_requested_by_seat !== match.viewer_seat && (
+            <div className="flex w-full max-w-[min(680px,100%)] items-center justify-between gap-2 rounded-xl border border-[#8B5CF6]/45 bg-[#8B5CF6]/15 px-3.5 py-2 text-xs font-semibold text-[var(--pc-text)]">
+              <span>Opponent requested a rematch!</span>
+              <button
+                type="button"
+                onClick={() => void requestRematch()}
+                className="rounded-lg bg-[#8B5CF6] px-3 py-1 text-xs font-bold text-white hover:bg-[#7C3AED]"
+              >
+                Accept Rematch
+              </button>
+            </div>
+          )}
+
+        {/* Low Time Warning Banner */}
+        {hasClock &&
+          match.status === 'playing' &&
+          match.state.ply > 0 &&
+          (clocksMs[match.state.currentPlayerIndex] ?? 0) > 0 &&
+          (clocksMs[match.state.currentPlayerIndex] ?? 0) <= 30_000 && (
+            <div className="flex w-full max-w-[min(680px,100%)] items-center justify-center gap-2 rounded-xl border border-amber-500/45 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-200">
+              <span>Low Time — under 30 seconds remaining for {match.players[match.state.currentPlayerIndex]?.display_name}</span>
+            </div>
+          )}
 
         {/* Incoming Draw Offer */}
         {incomingDrawOffer && (

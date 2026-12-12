@@ -12,6 +12,12 @@ import {
 import { GameBoard } from '../components/GameBoard';
 import { applyMove, createInitialState, validateMove } from '../game-engine';
 import type { GameState, MoveAction, WallOrientation } from '../game-engine/types';
+import {
+  generateProceduralPuzzle,
+  verifyProceduralAttempt,
+  type ProceduralPuzzle,
+  type ProceduralTheme,
+} from '../puzzles/proceduralGenerator';
 import { api, type PuzzleDTO, type PuzzleStatsDTO } from '../services/api';
 import {
   cachePuzzlesCatalog,
@@ -139,11 +145,29 @@ export const PuzzlesPage: React.FC = () => {
     setFeedback(null);
   };
 
+  const launchProceduralDrill = (theme: ProceduralTheme) => {
+    const generated = generateProceduralPuzzle(theme, Date.now() & 0xffff);
+    selectPuzzle(generated);
+  };
+
   const handlePuzzleMove = async (action: MoveAction) => {
     if (!activePuzzle || !boardState || solvedNow || submitting) return;
     setSubmitting(true);
     setPendingWall(null);
     try {
+      if ('procedural' in activePuzzle && (activePuzzle as ProceduralPuzzle).procedural) {
+        const res = verifyProceduralAttempt(activePuzzle as ProceduralPuzzle, boardState, action);
+        if (!res.correct) {
+          setErrorNonce((n) => n + 1);
+          setFeedback({ type: 'error', text: res.message });
+          return;
+        }
+        if (res.nextState) setBoardState(res.nextState);
+        setSolvedNow(true);
+        setFeedback({ type: 'success', text: res.message });
+        return;
+      }
+
       if (offlineMode || !isOnline) {
         const check = validateMove(boardState, action);
         if (!check.valid) {
@@ -425,6 +449,36 @@ export const PuzzlesPage: React.FC = () => {
 
         {/* Right: Filters & Puzzle Catalog */}
         <div className="space-y-4">
+          {/* Procedural Tactical Drill Generator (Engine-Validated) */}
+          <div className="rounded-2xl border border-[#22D3EE]/30 bg-[var(--pc-surface)] p-4">
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[#67E8F9]">
+                Procedural Drill Generator
+              </span>
+              <span className="text-[10px] text-[var(--pc-text-muted)]">Engine-verified</span>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {(
+                [
+                  { id: 'immediate_win', label: 'Goal Sprint' },
+                  { id: 'defensive_wall', label: 'Defensive Wall' },
+                  { id: 'forced_jump', label: 'Forced Jump' },
+                  { id: 'endgame_race', label: 'Diagonal Escape' },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  data-testid={`proc-drill-${item.id}`}
+                  onClick={() => launchProceduralDrill(item.id)}
+                  className="rounded-lg border border-[var(--pc-border)] bg-[var(--pc-bg)] px-2.5 py-1.5 text-[11px] font-bold text-[var(--pc-text)] transition hover:border-[#22D3EE] hover:text-[#67E8F9]"
+                >
+                  + {item.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-4">
             <div className="mb-2 text-[11px] font-bold uppercase tracking-wider text-[var(--pc-text-muted)]">
               Difficulty

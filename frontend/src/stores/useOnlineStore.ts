@@ -126,12 +126,12 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
   startQueue: async (mode, timeSec, incSec) => {
     const auth = useAuthStore.getState();
     let token = auth.token;
-    if ((mode === 'quick' || mode === 'four_player') && !token) {
+    if (!token) {
       token = await auth.ensureSession();
     }
     if (!token) {
       set((s) => ({
-        errorToast: 'Sign in or create an account to enter Ranked Arena.',
+        errorToast: 'Unable to start a matchmaking session. Please check your connection and try again.',
         errorNonce: s.errorNonce + 1,
       }));
       return false;

@@ -158,11 +158,52 @@ export const MatchPage: React.FC<MatchPageProps> = ({ onBackToLobby, onOpenSetti
   const canPlaceWall =
     game.status === 'playing' && !isAIThinking && (currentPlayer?.wallsRemaining ?? 0) > 0;
   const winner = game.winnerId !== null ? game.players[game.winnerId] : null;
+  const activeClockMs = clocksMs[game.currentPlayerIndex] ?? 0;
+  const isLowTime = hasClock && game.status === 'playing' && game.ply > 0 && activeClockMs > 0 && activeClockMs <= 30_000;
 
   return (
     <div className="mx-auto flex min-h-[calc(100dvh-1rem)] w-full max-w-[1360px] flex-col justify-center gap-3 overflow-x-clip px-2.5 py-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-5 lg:flex-row lg:items-center lg:gap-6 lg:py-4">
       {/* Center Gameplay Stage */}
       <div className="flex flex-1 flex-col items-center justify-center gap-2">
+        {/* Live Match Feedback Pill (Turn / Thinking / Low Time / Result) */}
+        <div
+          data-testid="match-status-pill"
+          className={`hidden w-full max-w-[min(680px,100%)] items-center justify-between rounded-lg border px-3 py-1.5 text-xs font-semibold lg:flex ${
+            game.status === 'finished'
+              ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-200'
+              : isLowTime
+                ? 'border-amber-500/50 bg-amber-500/15 text-amber-200'
+                : 'border-[var(--pc-border)] bg-[var(--pc-surface)]/80 text-[var(--pc-text-muted)]'
+          }`}
+        >
+          <span className="inline-flex items-center gap-2">
+            <span
+              className={`h-2 w-2 rounded-full ${
+                game.status === 'finished'
+                  ? 'bg-emerald-400'
+                  : isLowTime
+                    ? 'bg-amber-400'
+                    : isAIThinking && !noMotion
+                      ? 'animate-pulse bg-[#22D3EE]'
+                      : 'bg-[#8B5CF6]'
+              }`}
+            />
+            <span className="text-[var(--pc-text)]">
+              {game.status === 'finished'
+                ? winner
+                  ? `Victory · ${winner.name}`
+                  : 'Match Drawn'
+                : isAIThinking
+                  ? `${currentPlayer?.name ?? 'PathBot'} thinking…`
+                  : isLowTime
+                    ? `Low Time · ${currentPlayer?.name}'s Turn`
+                    : `${currentPlayer?.name}'s Turn`}
+            </span>
+          </span>
+          <span className="font-mono-num text-[11px]">
+            {setup.boardSize}×{setup.boardSize} · {setup.timeControl.label} · Ply {game.ply}
+          </span>
+        </div>
         {/* Mobile Compact Top Bar */}
         <div className="flex w-full max-w-[min(640px,100%)] items-center justify-between lg:hidden">
           <button

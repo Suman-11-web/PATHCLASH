@@ -26,7 +26,7 @@ import { useAuthStore } from '../stores/useAuthStore';
 interface ProfilePageProps {
   username: string | null;
   onOpenReplay: (matchId: string) => void;
-  onOpenAuth: (tab: 'login' | 'register') => void;
+  onOpenNameModal: () => void;
 }
 
 const EloChart: React.FC<{ history: RatingHistoryPointDTO[]; currentElo: number }> = ({
@@ -91,7 +91,7 @@ const EloChart: React.FC<{ history: RatingHistoryPointDTO[]; currentElo: number 
 export const ProfilePage: React.FC<ProfilePageProps> = ({
   username,
   onOpenReplay,
-  onOpenAuth,
+  onOpenNameModal,
 }) => {
   const { profile: myProfile, token, logout } = useAuthStore();
   const targetUsername = username || myProfile?.username || null;
@@ -153,26 +153,20 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   if (!targetUsername) {
     return (
       <div className="mx-auto max-w-lg px-4 py-14 text-center">
-        <div className="rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-8">
+        <div className="pc-panel rounded-xl p-8">
           <UserRound className="mx-auto h-10 w-10 text-[#8B5CF6]" />
-          <h1 className="mt-3 text-lg font-extrabold text-[var(--pc-text)]">Your Player Profile</h1>
+          <h1 className="mt-3 text-lg font-bold text-[var(--pc-text)]">Your Player Profile</h1>
           <p className="mt-1.5 text-xs text-[var(--pc-text-muted)]">
-            Sign in or create a free account to track your Elo rating history, achievements, puzzle streaks, and match replays.
+            Choose a player name to track your match history, achievements, puzzle streaks, and replays.
           </p>
-          <div className="mt-5 flex justify-center gap-2.5">
+          <div className="mt-5 flex justify-center">
             <button
               type="button"
-              onClick={() => onOpenAuth('login')}
-              className="rounded-xl border border-[var(--pc-border)] bg-[var(--pc-elevated)] px-5 py-2.5 text-xs font-bold text-[var(--pc-text)]"
+              data-testid="profile-set-name-btn"
+              onClick={onOpenNameModal}
+              className="rounded-lg bg-[#8B5CF6] px-5 py-2.5 text-xs font-bold text-white transition hover:bg-[#7C3AED]"
             >
-              Sign In
-            </button>
-            <button
-              type="button"
-              onClick={() => onOpenAuth('register')}
-              className="rounded-xl bg-[#8B5CF6] px-5 py-2.5 text-xs font-bold text-white hover:bg-[#7C3AED]"
-            >
-              Create Account
+              Set Player Name
             </button>
           </div>
         </div>

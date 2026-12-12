@@ -63,6 +63,7 @@ interface GameStoreState {
   savedGameMeta: { mode: PlayMode; ply: number; playerCount: number; savedAt: number } | null;
 
   startMatch: (partial?: Partial<MatchSetup>) => void;
+  startCustomState: (customGame: GameState, aiDifficulty?: AIDifficulty) => void;
   checkSavedGame: () => Promise<void>;
   resumeSavedGame: () => Promise<boolean>;
   discardSavedGame: () => Promise<void>;
@@ -333,6 +334,48 @@ export const useGameStore = create<GameStoreState>((set, get) => {
       });
 
       if (nextGame.players[0]?.isAI) {
+        triggerAITurnIfNeeded();
+      }
+    },
+
+    startCustomState: (customGame, aiDifficulty = 'advanced') => {
+      aiClient.cancelAll();
+      const playerCount: 2 | 4 = customGame.players.length === 4 ? 4 : 2;
+      const aiSlots = playerCount === 4 ? [false, true, true, true] : [false, true];
+      const cloned: GameState = {
+        ...customGame,
+        status: 'playing',
+        winnerId: null,
+        winReason: null,
+        moveHistory: [],
+        players: customGame.players.map((p, idx) => ({
+          ...p,
+          isAI: aiSlots[idx],
+          name: idx === 0 ? 'You' : `PathBot · ${aiDifficulty.charAt(0).toUpperCase() + aiDifficulty.slice(1)}`,
+        })),
+      };
+      const customSetup: MatchSetup = {
+        mode: playerCount === 4 ? 'local_4p' : 'computer',
+        playerCount,
+        boardSize: cloned.boardSize,
+        wallsPerPlayer: Math.max(...cloned.players.map((p) => p.wallsRemaining), 5),
+        aiDifficulty,
+        aiSlots,
+        timeControl: TIME_CONTROLS[0],
+        player1Name: 'You',
+        player2Name: cloned.players[1]?.name ?? 'PathBot',
+      };
+      set({
+        setup: customSetup,
+        game: cloned,
+        inputMode: 'pawn',
+        pendingWall: null,
+        clocksMs: Array.from({ length: playerCount }, () => 0),
+        isAIThinking: false,
+        aiMeta: null,
+        errorToast: null,
+      });
+      if (cloned.players[cloned.currentPlayerIndex]?.isAI) {
         triggerAITurnIfNeeded();
       }
     },

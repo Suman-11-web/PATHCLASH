@@ -207,7 +207,7 @@ test.describe('PathClash Phase 1, 2 & 3 E2E Suite', () => {
       const mPage = await mCtx.newPage();
       await mPage.goto(APP_URL);
 
-      for (const tabName of ['Tourneys', 'Puzzles', 'Rankings', 'Studio']) {
+      for (const tabName of ['Tourneys', 'Puzzles', 'Rankings', 'More']) {
         await mPage
           .getByRole('navigation', { name: 'Mobile navigation' })
           .getByRole('button', { name: tabName })
@@ -557,12 +557,14 @@ test.describe('PathClash Phase 1, 2 & 3 E2E Suite', () => {
     }
   });
 
-  test('Refinement: Responsive zero-overflow across Mobile (320/360/390/430) & Desktop (1280/1440/1920)', async () => {
+  test('Refinement: Responsive zero-overflow across Mobile (320/360/390/430/844x390), Tablet (768x1024) & Desktop (1280/1440/1920)', async () => {
     const viewports = [
       { width: 320, height: 568 },
       { width: 360, height: 800 },
       { width: 390, height: 844 },
       { width: 430, height: 932 },
+      { width: 844, height: 390 },
+      { width: 768, height: 1024 },
       { width: 1280, height: 800 },
       { width: 1440, height: 900 },
       { width: 1920, height: 1080 },
@@ -584,6 +586,47 @@ test.describe('PathClash Phase 1, 2 & 3 E2E Suite', () => {
         );
         expect(overflow, `Overflow at ${vp.width}x${vp.height}`).toBe(false);
       }
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test('PathClash 2.0: Name-only identity, collapsible sidebar, footer, Strategy Sandbox & Procedural Drills', async () => {
+    const browser = await chromium.launch(LAUNCH_OPTS);
+    try {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      const page = await ctx.newPage();
+      await page.goto(APP_URL);
+      await expect(page.getByRole('heading', { name: /Play PathClash/i })).toBeVisible();
+
+      // 1. Name-only identity: zero Sign In / Sign Up / Upgrade Plan buttons
+      await expect(page.getByRole('button', { name: /Sign In|Sign Up|Upgrade Account|Upgrade Plan/i })).toHaveCount(0);
+
+      // Update player display name via PlayerNameModal
+      await page.getByTestId('sidebar-identity-btn').click();
+      const nameInput = page.getByTestId('player-name-input');
+      await expect(nameInput).toBeVisible();
+      await nameInput.fill('GrandmasterV2');
+      await page.getByTestId('save-player-name-btn').click();
+      await expect(page.getByTestId('sidebar-identity-btn')).toContainText('GrandmasterV2', { timeout: 6000 });
+
+      // 2. Collapsible sidebar & Footer
+      await page.getByTestId('sidebar-collapse-btn').click();
+      await page.getByTestId('sidebar-collapse-btn').click();
+      await expect(page.getByTestId('site-footer')).toBeVisible();
+      await expect(page.getByTestId('footer-server-status')).toBeVisible();
+
+      // 3. Procedural Tactical Drill Generator in Puzzles
+      await page.getByTestId('nav-puzzles').click();
+      await page.getByTestId('proc-drill-immediate_win').click();
+      await expect(page.getByText(/Procedural/i).first()).toBeVisible({ timeout: 6000 });
+
+      // 4. Strategy Sandbox inside Studio & launch unranked practice
+      await page.getByTestId('nav-settings').click();
+      await page.getByTestId('sandbox-tab-btn').click();
+      await expect(page.getByTestId('strategy-sandbox')).toBeVisible();
+      await page.getByTestId('sandbox-launch-practice-btn').click();
+      await expect(page.getByLabel('PathClash Game Board')).toBeVisible();
     } finally {
       await browser.close();
     }

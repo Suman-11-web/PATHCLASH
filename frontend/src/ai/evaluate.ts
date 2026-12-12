@@ -1,5 +1,6 @@
 import {
   buildWallLookup,
+  computeZobristHash,
   findShortestPath,
   getLegalPawnMoves,
   shortestPathDistance,
@@ -7,27 +8,56 @@ import {
 } from '../game-engine';
 import type { GameState, MoveAction, WallOrientation } from '../game-engine/types';
 
+export interface EvaluationWeights {
+  pathDiffMidgame: number;
+  pathDiffEndgame: number;
+  urgentOppOneStep: number;
+  urgentOppTwoSteps: number;
+  immediateWinOneStep: number;
+  wallValueMidgame: number;
+  wallValueEndgame: number;
+  mobilityBonus: number;
+  jumpBonus: number;
+  chokePenalty: number;
+  tempoBonus: number;
+  centerBonus: number;
+  multiplayerSecondaryThreat: number;
+}
+
+export const DEFAULT_EVALUATION_WEIGHTS: EvaluationWeights = {
+  pathDiffMidgame: 19.5,
+  pathDiffEndgame: 25.0,
+  urgentOppOneStep: 130,
+  urgentOppTwoSteps: 20,
+  immediateWinOneStep: 130,
+  wallValueMidgame: 6.4,
+  wallValueEndgame: 3.4,
+  mobilityBonus: 1.0,
+  jumpBonus: 2.2,
+  chokePenalty: 3.2,
+  tempoBonus: 3.2,
+  centerBonus: 0.4,
+  multiplayerSecondaryThreat: 3.0,
+};
+
 /**
- * Deterministic string key for transposition table caching.
- * Captures turn, active pawn positions, remaining walls, and sorted wall placements.
+ * Fast deterministic Zobrist key for transposition table caching.
  */
 export function hashGameState(state: GameState): string {
-  const pPart = state.players
-    .map((p) => `${p.eliminated ? 'X' : 'A'}:${p.position.row},${p.position.col},${p.wallsRemaining}`)
-    .join('|');
-  const wPart = state.walls
-    .map((w) => `${w.row},${w.col},${w.orientation}`)
-    .sort()
-    .join(';');
-  return `${state.currentPlayerIndex}#${pPart}#${wPart}`;
+  return computeZobristHash(state).toString(36);
 }
 
 /**
- * Heuristic evaluation from the perspective of `perspectivePlayerId`.
- * Evaluates shortest paths, urgent opponent threats, wall conservation,
- * mobility (forward movement flexibility), and endgame race dynamics.
+ * Multi-factor heuristic evaluation from `perspectivePlayerId`'s viewpoint.
+ * Evaluates shortest paths, path differential, endgame race urgency, wall conservation,
+ * mobility, jump opportunities, corridor choke points, center control, tempo,
+ * and multi-player secondary threat balance.
  */
-export function evaluateState(state: GameState, perspectivePlayerId: number): number {
+export function evaluateState(
+  state: GameState,
+  perspectivePlayerId: number,
+  weights: EvaluationWeights = DEFAULT_EVALUATION_WEIGHTS
+): number {
   if (state.status === 'finished') {
     if (state.winnerId === perspectivePlayerId) return 10000 - state.ply;
     if (state.winnerId !== null) return -10000 + state.ply;
@@ -43,6 +73,7 @@ export function evaluateState(state: GameState, perspectivePlayerId: number): nu
   if (myDist === -1) return -9999;
 
   let bestOppDist = Infinity;
+  let secondOppDist = Infinity;
   let oppWalls = 0;
   let activeOppCount = 0;
 
@@ -51,8 +82,13 @@ export function evaluateState(state: GameState, perspectivePlayerId: number): nu
     activeOppCount++;
     const d = shortestPathDistance(p.position, p.goalEdge, state.boardSize, horizontal, vertical);
     if (d === 0) return -10000 + state.ply;
-    if (d !== -1 && d < bestOppDist) {
-      bestOppDist = d;
+    if (d !== -1) {
+      if (d < bestOppDist) {
+        secondOppDist = bestOppDist;
+        bestOppDist = d;
+      } else if (d < secondOppDist) {
+        secondOppDist = d;
+      }
     }
     oppWalls += p.wallsRemaining;
   }
@@ -60,36 +96,59 @@ export function evaluateState(state: GameState, perspectivePlayerId: number): nu
   if (activeOppCount === 0) return 10000 - state.ply;
   const avgOppWalls = oppWalls / activeOppCount;
 
-  // 1. Shortest-path race differential (higher weight in endgame)
-  const endgameBoost = myDist <= 3 || bestOppDist <= 3 ? 24 : 19;
-  const pathDiff = (bestOppDist - myDist) * endgameBoost;
+  // 1. Shortest-path race differential (escalates in endgame)
+  const isEndgame = myDist <= 3 || bestOppDist <= 3;
+  const pathWeight = isEndgame ? weights.pathDiffEndgame : weights.pathDiffMidgame;
+  const pathDiff = (bestOppDist - myDist) * pathWeight;
 
-  // 2. Urgent threat penalty when opponent is 1-2 steps from goal
+  // 2. Urgent threat & immediate win detection
   let threatAdjust = 0;
   if (bestOppDist === 1 && state.currentPlayerIndex !== perspectivePlayerId) {
-    threatAdjust -= 120;
+    threatAdjust -= weights.urgentOppOneStep;
   } else if (bestOppDist <= 2 && myDist > bestOppDist) {
-    threatAdjust -= 18;
+    threatAdjust -= weights.urgentOppTwoSteps;
   }
   if (myDist === 1 && state.currentPlayerIndex === perspectivePlayerId) {
-    threatAdjust += 120;
+    threatAdjust += weights.immediateWinOneStep;
   }
 
-  // 3. Wall inventory conservation (worth more early/midgame, prevents wasteful placements)
-  const wallValue = myDist <= 2 && bestOppDist > myDist ? 3.5 : 6.2;
+  // 3. Secondary opponent pressure in 4-player games
+  let multiThreat = 0;
+  if (activeOppCount > 1 && secondOppDist < Infinity && secondOppDist <= 3) {
+    multiThreat -= (4 - secondOppDist) * weights.multiplayerSecondaryThreat;
+  }
+
+  // 4. Wall inventory conservation
+  const wallValue = myDist <= 2 && bestOppDist > myDist ? weights.wallValueEndgame : weights.wallValueMidgame;
   const wallDiff = (me.wallsRemaining - avgOppWalls) * wallValue;
 
-  // 4. Mobility & forward flexibility (prefer positions with multiple legal options)
-  const myMobility = getLegalPawnMoves(state, perspectivePlayerId).length;
-  const mobilityBonus = Math.min(myMobility, 4) * 0.9;
+  // 5. Mobility, jump opportunities, and choke-point penalty
+  const myMoves = getLegalPawnMoves(state, perspectivePlayerId);
+  const mobilityScore = Math.min(myMoves.length, 4) * weights.mobilityBonus;
+  const hasJump = myMoves.some(
+    (m) => Math.abs(m.row - me.position.row) + Math.abs(m.col - me.position.col) === 2
+  );
+  const jumpScore = hasJump ? weights.jumpBonus : 0;
+  const chokeScore = myMoves.length <= 1 ? -weights.chokePenalty : 0;
 
-  // 5. Tempo & mild center-file preference
-  const tempo = state.currentPlayerIndex === perspectivePlayerId ? 3.0 : -3.0;
-  const centerBonus =
-    (Math.floor(state.boardSize / 2) - Math.abs(me.position.col - Math.floor(state.boardSize / 2))) *
-    0.35;
+  // 6. Tempo & corridor center control
+  const tempo = state.currentPlayerIndex === perspectivePlayerId ? weights.tempoBonus : -weights.tempoBonus;
+  const centerIdx = Math.floor(state.boardSize / 2);
+  const axisCoord =
+    me.goalEdge === 'TOP' || me.goalEdge === 'BOTTOM' ? me.position.col : me.position.row;
+  const centerScore = (centerIdx - Math.abs(axisCoord - centerIdx)) * weights.centerBonus;
 
-  return pathDiff + threatAdjust + wallDiff + mobilityBonus + tempo + centerBonus;
+  return (
+    pathDiff +
+    threatAdjust +
+    multiThreat +
+    wallDiff +
+    mobilityScore +
+    jumpScore +
+    chokeScore +
+    tempo +
+    centerScore
+  );
 }
 
 /**
@@ -126,7 +185,6 @@ export function generateCandidateMoves(state: GameState, maxWalls = 16): MoveAct
     return moves;
   }
 
-  // Find the closest active (non-eliminated) opponent
   let closestOpp = null;
   let baseOppDist = Infinity;
   for (const p of state.players) {
@@ -215,9 +273,8 @@ export function generateCandidateMoves(state: GameState, maxWalls = 16): MoveAct
 
       const oppDelta = newOppDist - baseOppDist;
       const myDelta = newMyDist - baseMyDist;
-      const gain = oppDelta * 2.4 - myDelta * 2.6;
+      const gain = oppDelta * 2.5 - myDelta * 2.6;
 
-      // Only consider walls that genuinely slow the opponent without hurting us more
       if (oppDelta >= 1 && gain >= 1.5) {
         scoredWalls.push({ row: wr, col: wc, orientation, gain });
       }
