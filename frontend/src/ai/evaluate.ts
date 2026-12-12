@@ -9,11 +9,11 @@ import type { GameState, MoveAction, WallOrientation } from '../game-engine/type
 
 /**
  * Deterministic string key for transposition table caching.
- * Captures turn, all pawn positions, remaining walls, and sorted wall placements.
+ * Captures turn, active pawn positions, remaining walls, and sorted wall placements.
  */
 export function hashGameState(state: GameState): string {
   const pPart = state.players
-    .map((p) => `${p.position.row},${p.position.col},${p.wallsRemaining}`)
+    .map((p) => `${p.eliminated ? 'X' : 'A'}:${p.position.row},${p.position.col},${p.wallsRemaining}`)
     .join('|');
   const wPart = state.walls
     .map((w) => `${w.row},${w.col},${w.orientation}`)
@@ -24,7 +24,8 @@ export function hashGameState(state: GameState): string {
 
 /**
  * Heuristic evaluation from the perspective of `perspectivePlayerId`.
- * Positive = advantage for perspectivePlayerId.
+ * Evaluates shortest paths, urgent opponent threats, wall conservation,
+ * mobility (forward movement flexibility), and endgame race dynamics.
  */
 export function evaluateState(state: GameState, perspectivePlayerId: number): number {
   if (state.status === 'finished') {
@@ -35,15 +36,19 @@ export function evaluateState(state: GameState, perspectivePlayerId: number): nu
 
   const { horizontal, vertical } = buildWallLookup(state.walls, state.boardSize);
   const me = state.players[perspectivePlayerId];
-  const myDist = shortestPathDistance(me.position, me.goalEdge, state.boardSize, horizontal, vertical);
+  if (!me || me.eliminated) return -9999;
 
+  const myDist = shortestPathDistance(me.position, me.goalEdge, state.boardSize, horizontal, vertical);
   if (myDist === 0) return 10000 - state.ply;
   if (myDist === -1) return -9999;
 
   let bestOppDist = Infinity;
   let oppWalls = 0;
+  let activeOppCount = 0;
+
   for (const p of state.players) {
-    if (p.id === perspectivePlayerId) continue;
+    if (p.id === perspectivePlayerId || p.eliminated) continue;
+    activeOppCount++;
     const d = shortestPathDistance(p.position, p.goalEdge, state.boardSize, horizontal, vertical);
     if (d === 0) return -10000 + state.ply;
     if (d !== -1 && d < bestOppDist) {
@@ -52,36 +57,52 @@ export function evaluateState(state: GameState, perspectivePlayerId: number): nu
     oppWalls += p.wallsRemaining;
   }
 
-  const avgOppWalls = oppWalls / Math.max(1, state.players.length - 1);
+  if (activeOppCount === 0) return 10000 - state.ply;
+  const avgOppWalls = oppWalls / activeOppCount;
 
-  // Core Quoridor heuristic:
-  // - Shortest path differential is king (worth ~18 pts per step)
-  // - Remaining wall inventory advantage (worth ~5.5 pts per wall, slightly less late-game)
-  // - Small tempo bonus if it's our turn
-  // - Mild center-file preference when distances are tied
-  const pathDiff = (bestOppDist - myDist) * 18;
-  const wallDiff = (me.wallsRemaining - avgOppWalls) * 5.5;
-  const tempo = state.currentPlayerIndex === perspectivePlayerId ? 2.5 : -2.5;
-  const centerBonus = (Math.floor(state.boardSize / 2) - Math.abs(me.position.col - Math.floor(state.boardSize / 2))) * 0.35;
+  // 1. Shortest-path race differential (higher weight in endgame)
+  const endgameBoost = myDist <= 3 || bestOppDist <= 3 ? 24 : 19;
+  const pathDiff = (bestOppDist - myDist) * endgameBoost;
 
-  return pathDiff + wallDiff + tempo + centerBonus;
+  // 2. Urgent threat penalty when opponent is 1-2 steps from goal
+  let threatAdjust = 0;
+  if (bestOppDist === 1 && state.currentPlayerIndex !== perspectivePlayerId) {
+    threatAdjust -= 120;
+  } else if (bestOppDist <= 2 && myDist > bestOppDist) {
+    threatAdjust -= 18;
+  }
+  if (myDist === 1 && state.currentPlayerIndex === perspectivePlayerId) {
+    threatAdjust += 120;
+  }
+
+  // 3. Wall inventory conservation (worth more early/midgame, prevents wasteful placements)
+  const wallValue = myDist <= 2 && bestOppDist > myDist ? 3.5 : 6.2;
+  const wallDiff = (me.wallsRemaining - avgOppWalls) * wallValue;
+
+  // 4. Mobility & forward flexibility (prefer positions with multiple legal options)
+  const myMobility = getLegalPawnMoves(state, perspectivePlayerId).length;
+  const mobilityBonus = Math.min(myMobility, 4) * 0.9;
+
+  // 5. Tempo & mild center-file preference
+  const tempo = state.currentPlayerIndex === perspectivePlayerId ? 3.0 : -3.0;
+  const centerBonus =
+    (Math.floor(state.boardSize / 2) - Math.abs(me.position.col - Math.floor(state.boardSize / 2))) *
+    0.35;
+
+  return pathDiff + threatAdjust + wallDiff + mobilityBonus + tempo + centerBonus;
 }
 
 /**
  * Generates high-value candidate moves (all legal pawn moves + focused tactical walls).
- * Full 9x9 board has up to 128 wall slots, so pruning walls to those near players,
- * existing walls, or the opponent's shortest path makes Alpha-Beta 10x faster with
- * virtually zero tactical loss.
+ * Targets the closest active (non-eliminated) opponent in both 2P and 4P modes,
+ * and filters out ineffective walls that do not meaningfully improve the path race.
  */
-export function generateCandidateMoves(
-  state: GameState,
-  maxWalls = 16
-): MoveAction[] {
+export function generateCandidateMoves(state: GameState, maxWalls = 16): MoveAction[] {
   const moves: MoveAction[] = [];
   const currentId = state.currentPlayerIndex;
   const currentPlayer = state.players[currentId];
+  if (!currentPlayer || currentPlayer.eliminated) return moves;
 
-  // 1. All legal pawn moves (ordered by shortest distance to goal)
   const { horizontal, vertical } = buildWallLookup(state.walls, state.boardSize);
   const legalPawns = getLegalPawnMoves(state, currentId);
 
@@ -96,8 +117,37 @@ export function generateCandidateMoves(
     moves.push({ type: 'pawn', to: sp.pos });
   }
 
-  // 2. Tactical candidate walls (if player still has walls)
+  // Immediate winning pawn move: never waste time or walls
+  if (scoredPawns.length > 0 && scoredPawns[0].dist === 0) {
+    return [moves[0]];
+  }
+
   if (currentPlayer.wallsRemaining <= 0 || maxWalls <= 0) {
+    return moves;
+  }
+
+  // Find the closest active (non-eliminated) opponent
+  let closestOpp = null;
+  let baseOppDist = Infinity;
+  for (const p of state.players) {
+    if (p.id === currentId || p.eliminated) continue;
+    const d = shortestPathDistance(p.position, p.goalEdge, state.boardSize, horizontal, vertical);
+    if (d !== -1 && d < baseOppDist) {
+      baseOppDist = d;
+      closestOpp = p;
+    }
+  }
+
+  const baseMyDist = shortestPathDistance(
+    currentPlayer.position,
+    currentPlayer.goalEdge,
+    state.boardSize,
+    horizontal,
+    vertical
+  );
+
+  // In a clear winning sprint with no opponent threat, conserve walls
+  if (baseMyDist <= 2 && baseOppDist >= baseMyDist + 2) {
     return moves;
   }
 
@@ -116,36 +166,26 @@ export function generateCandidateMoves(
     }
   };
 
-  // Focus around all players (especially opponents)
   for (const p of state.players) {
+    if (p.eliminated) continue;
     addNearCell(p.position.row, p.position.col, p.id === currentId ? 1 : 2);
   }
 
-  // Focus along the closest opponent's shortest path
-  const opponent = state.players.find((p) => p.id !== currentId);
-  if (opponent) {
-    const oppPath = findShortestPath(opponent.position, opponent.goalEdge, state.boardSize, state.walls);
-    for (let i = 0; i < Math.min(4, oppPath.path.length); i++) {
+  if (closestOpp) {
+    const oppPath = findShortestPath(
+      closestOpp.position,
+      closestOpp.goalEdge,
+      state.boardSize,
+      state.walls
+    );
+    for (let i = 0; i < Math.min(5, oppPath.path.length); i++) {
       addNearCell(oppPath.path[i].row, oppPath.path[i].col, 1);
     }
   }
 
-  // Focus adjacent to existing walls to extend barricades
   for (const w of state.walls) {
     addNearCell(w.row, w.col, 1);
   }
-
-  // Score candidate walls by immediate path-length delta so we keep the strongest ones
-  const baseMyDist = shortestPathDistance(
-    currentPlayer.position,
-    currentPlayer.goalEdge,
-    state.boardSize,
-    horizontal,
-    vertical
-  );
-  const baseOppDist = opponent
-    ? shortestPathDistance(opponent.position, opponent.goalEdge, state.boardSize, horizontal, vertical)
-    : 0;
 
   const scoredWalls: Array<{ row: number; col: number; orientation: WallOrientation; gain: number }> = [];
 
@@ -156,7 +196,6 @@ export function generateCandidateMoves(
       const check = validateWallPlacement(state, { row: wr, col: wc, orientation }, currentId);
       if (!check.valid) continue;
 
-      // Temporarily mark wall to measure immediate impact
       if (orientation === 'H') horizontal[key] = 1;
       else vertical[key] = 1;
 
@@ -167,8 +206,8 @@ export function generateCandidateMoves(
         horizontal,
         vertical
       );
-      const newOppDist = opponent
-        ? shortestPathDistance(opponent.position, opponent.goalEdge, state.boardSize, horizontal, vertical)
+      const newOppDist = closestOpp
+        ? shortestPathDistance(closestOpp.position, closestOpp.goalEdge, state.boardSize, horizontal, vertical)
         : 0;
 
       if (orientation === 'H') horizontal[key] = 0;
@@ -176,9 +215,10 @@ export function generateCandidateMoves(
 
       const oppDelta = newOppDist - baseOppDist;
       const myDelta = newMyDist - baseMyDist;
-      const gain = oppDelta * 2 - myDelta * 2.2;
+      const gain = oppDelta * 2.4 - myDelta * 2.6;
 
-      if (gain > 0) {
+      // Only consider walls that genuinely slow the opponent without hurting us more
+      if (oppDelta >= 1 && gain >= 1.5) {
         scoredWalls.push({ row: wr, col: wc, orientation, gain });
       }
     }

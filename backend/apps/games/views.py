@@ -14,14 +14,18 @@ from .models import GameMatch, GameRoom, RoomParticipant
 from .services import (
     acquire_sqlite_write_lock,
     apply_authoritative_move,
+    compute_match_checksum,
     create_match_from_players_list,
     dict_to_engine_state,
     engine_state_to_dict,
     finalize_timeout_if_needed,
+    get_match_spectator_count,
     process_elo_and_stats,
+    record_match_spectator,
     run_with_sqlite_retry,
     serialize_match_state,
     serialize_replay_bundle,
+    sweep_stale_lifecycle,
 )
 
 
@@ -62,35 +66,95 @@ class LobbyStatsView(APIView):
     throttle_scope = "poll"
 
     def get(self, request):
+        from apps.matchmaking.models import MatchmakingTicket
+
         if request.user.is_authenticated:
             get_or_create_profile(request.user).touch_online()
 
-        open_rooms = (
+        sweep_stale_lifecycle()
+
+        q = request.query_params.get("q", "").strip()
+        mode_filter = request.query_params.get("mode", "").strip().lower()
+        try:
+            limit = min(50, max(1, int(request.query_params.get("limit", 15))))
+            offset = max(0, int(request.query_params.get("offset", 0)))
+        except ValueError:
+            limit, offset = 15, 0
+
+        rooms_qs = (
             GameRoom.objects.filter(status="waiting", is_public=True)
             .select_related("host")
-            .prefetch_related("participants__user")[:15]
+            .prefetch_related("participants__user")
+            .order_by("-created_at")
         )
-        live_matches = (
+        matches_qs = (
             GameMatch.objects.filter(status="playing")
             .select_related("player1", "player2", "player3", "player4", "room")
-            .order_by("-updated_at")[:15]
+            .order_by("-updated_at")
         )
+
+        if mode_filter in ("quick", "ranked", "friend", "four_player", "tournament"):
+            rooms_qs = rooms_qs.filter(mode=mode_filter)
+            matches_qs = matches_qs.filter(mode=mode_filter)
+        if q:
+            rooms_qs = rooms_qs.filter(
+                Q(code__icontains=q)
+                | Q(host__username__icontains=q)
+                | Q(host__profile__display_name__icontains=q)
+            )
+            matches_qs = matches_qs.filter(
+                Q(player1__profile__display_name__icontains=q)
+                | Q(player2__profile__display_name__icontains=q)
+                | Q(player3__profile__display_name__icontains=q)
+                | Q(player4__profile__display_name__icontains=q)
+            )
+
+        open_rooms_total = rooms_qs.count()
+        live_matches_total = matches_qs.count()
+        open_rooms = list(rooms_qs[offset : offset + limit])
+        live_matches = list(matches_qs[offset : offset + limit])
+
+        # Distinct player count currently in active matches (never conflated with match count)
+        in_game_ids = set()
+        for p1, p2, p3, p4 in GameMatch.objects.filter(status="playing").values_list(
+            "player1_id", "player2_id", "player3_id", "player4_id"
+        ):
+            for uid in (p1, p2, p3, p4):
+                if uid:
+                    in_game_ids.add(uid)
+
+        players_searching = (
+            MatchmakingTicket.objects.filter(status="searching")
+            .values("user_id")
+            .distinct()
+            .count()
+        )
+        active_matches_count = GameMatch.objects.filter(status="playing").count()
 
         return Response(
             {
                 "online_players": count_online_players(),
-                "active_matches_count": GameMatch.objects.filter(status="playing").count(),
+                "players_in_game": len(in_game_ids),
+                "active_matches_count": active_matches_count,
+                "players_searching": players_searching,
+                "open_rooms_total": open_rooms_total,
+                "live_matches_total": live_matches_total,
                 "open_rooms": [serialize_room(r, request.user) for r in open_rooms],
                 "live_matches": [
                     {
                         "id": str(m.id),
                         "mode": m.mode,
+                        "status": m.status,
                         "player_count": m.player_count,
                         "board_size": m.board_size,
+                        "time_control_sec": m.time_control_sec,
+                        "increment_sec": m.increment_sec,
                         "ply": m.state_json.get("ply", 0),
+                        "spectator_count": get_match_spectator_count(str(m.id)),
                         "players": [
                             serialize_profile(get_or_create_profile(u)) for u in m.get_players()
                         ],
+                        "created_at": m.created_at.isoformat(),
                         "updated_at": m.updated_at.isoformat(),
                     }
                     for m in live_matches
@@ -179,7 +243,11 @@ class RoomJoinView(APIView):
     throttle_scope = "matchmaking"
 
     def post(self, request, code: str):
+        from apps.accounts.models import PlayerBlock
+
         profile = get_or_create_profile(request.user)
+        if profile.is_suspended and not request.user.is_superuser:
+            return Response({"error": "Your account is currently suspended."}, status=status.HTTP_403_FORBIDDEN)
         profile.touch_online()
 
         def _join():
@@ -203,6 +271,15 @@ class RoomJoinView(APIView):
 
                 if room.status != "waiting":
                     return None, "Room is no longer accepting players.", status.HTTP_409_CONFLICT
+
+                existing_user_ids = list(
+                    RoomParticipant.objects.filter(room=room).values_list("user_id", flat=True)
+                )
+                if PlayerBlock.objects.filter(
+                    Q(blocker=request.user, blocked_id__in=existing_user_ids)
+                    | Q(blocker_id__in=existing_user_ids, blocked=request.user)
+                ).exists():
+                    return None, "Cannot join this room due to player block settings.", status.HTTP_403_FORBIDDEN
 
                 taken_seats = set(
                     RoomParticipant.objects.filter(room=room).values_list("seat", flat=True)
@@ -300,6 +377,20 @@ class MatchStateView(APIView):
 
                 finalize_timeout_if_needed(match)
 
+                is_spectator = (
+                    not request.user.is_authenticated
+                    or match.seat_for_user(request.user.id) is None
+                )
+                if is_spectator and match.status == "playing":
+                    viewer_key = (
+                        f"u:{request.user.id}"
+                        if request.user.is_authenticated
+                        else f"ip:{request.META.get('REMOTE_ADDR', 'anon')}"
+                    )
+                    record_match_spectator(str(match.id), viewer_key)
+
+                checksum = compute_match_checksum(match)
+
                 if since_version is not None:
                     try:
                         if int(since_version) == match.state_version and match.status == "playing":
@@ -309,12 +400,17 @@ class MatchStateView(APIView):
                             return {
                                 "unchanged": True,
                                 "state_version": match.state_version,
+                                "state_checksum": checksum,
+                                "spectator_count": get_match_spectator_count(str(match.id)),
                                 "clocks_ms": clocks,
                             }
                     except ValueError:
                         pass
 
-                return {"unchanged": False, "match": serialize_match_state(match, request.user)}
+                serialized = serialize_match_state(match, request.user)
+                serialized["state_checksum"] = checksum
+                serialized["spectator_count"] = get_match_spectator_count(str(match.id))
+                return {"unchanged": False, "match": serialized}
 
         data = run_with_sqlite_retry(_read)
         if data is None:

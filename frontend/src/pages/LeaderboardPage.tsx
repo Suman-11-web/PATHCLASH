@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Crown, Search, Trophy } from 'lucide-react';
+import { Crown, Search, Trophy, WifiOff } from 'lucide-react';
 import { api, type LeaderboardEntryDTO } from '../services/api';
+import { usePwaStore } from '../stores/usePwaStore';
 
 interface LeaderboardPageProps {
   onSelectPlayer: (username: string) => void;
@@ -8,13 +9,16 @@ interface LeaderboardPageProps {
 
 const PERIODS = [
   { id: 'global', label: 'Global' },
+  { id: 'seasonal', label: 'Seasonal' },
   { id: 'weekly', label: 'Weekly' },
   { id: 'monthly', label: 'Monthly' },
 ] as const;
 
 export const LeaderboardPage: React.FC<LeaderboardPageProps> = ({ onSelectPlayer }) => {
-  const [period, setPeriod] = useState<'global' | 'weekly' | 'monthly'>('global');
+  const isOnline = usePwaStore((s) => s.isOnline);
+  const [period, setPeriod] = useState<'global' | 'seasonal' | 'weekly' | 'monthly'>('global');
   const [query, setQuery] = useState('');
+  const [seasonName, setSeasonName] = useState<string | null>(null);
   const [players, setPlayers] = useState<LeaderboardEntryDTO[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -25,7 +29,10 @@ export const LeaderboardPage: React.FC<LeaderboardPageProps> = ({ onSelectPlayer
       api
         .leaderboard(period, query)
         .then((res) => {
-          if (!cancelled) setPlayers(res.players);
+          if (!cancelled) {
+            setPlayers(res.players);
+            setSeasonName(res.season?.name ?? null);
+          }
         })
         .catch(() => {
           if (!cancelled) setPlayers([]);
@@ -43,6 +50,15 @@ export const LeaderboardPage: React.FC<LeaderboardPageProps> = ({ onSelectPlayer
 
   return (
     <div className="mx-auto w-full max-w-5xl space-y-5 px-4 py-5 pb-24 lg:py-7 lg:pb-8">
+      {!isOnline && (
+        <div
+          data-testid="rankings-offline-banner"
+          className="flex items-center gap-2.5 rounded-2xl border border-amber-500/40 bg-amber-500/15 px-4 py-3 text-xs font-semibold text-amber-200"
+        >
+          <WifiOff className="h-4 w-4 shrink-0 text-amber-400" />
+          You are offline. Ranked leaderboards require an internet connection to fetch live standings.
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2">
@@ -50,6 +66,11 @@ export const LeaderboardPage: React.FC<LeaderboardPageProps> = ({ onSelectPlayer
             <h1 className="text-xl font-extrabold tracking-tight text-[var(--pc-text)]">
               Ranked Leaderboards
             </h1>
+            {period === 'seasonal' && seasonName && (
+              <span className="rounded-full border border-[#8B5CF6]/40 bg-[#8B5CF6]/15 px-2.5 py-0.5 text-[11px] font-bold text-[#C4B5FD]">
+                {seasonName}
+              </span>
+            )}
           </div>
           <p className="mt-0.5 text-xs text-[var(--pc-text-muted)]">
             Live database-driven standings across registered PathClash competitors.

@@ -6,21 +6,38 @@ type WorkerResponse =
   | { ok: true; result: AIResult }
   | { ok: false; requestId: string; error: string };
 
+interface PendingRequest {
+  resolve: (res: AIResult) => void;
+  reject: (err: Error) => void;
+  state: GameState;
+  difficulty: AIDifficulty;
+  timeBudgetMs: number;
+}
+
 class AIClient {
   private worker: Worker | null = null;
-  private pending = new Map<
-    string,
-    { resolve: (res: AIResult) => void; reject: (err: Error) => void }
-  >();
+  private workerFailed = false;
+  private pending = new Map<string, PendingRequest>();
 
   private ensureWorker(): Worker | null {
-    if (typeof window === 'undefined' || typeof Worker === 'undefined') {
+    if (
+      this.workerFailed ||
+      typeof window === 'undefined' ||
+      typeof Worker === 'undefined' ||
+      (typeof navigator !== 'undefined' && navigator.onLine === false && !this.worker)
+    ) {
       return null;
     }
     if (!this.worker) {
-      this.worker = new Worker(new URL('../workers/ai.worker.ts', import.meta.url), {
-        type: 'module',
-      });
+      try {
+        this.worker = new Worker(new URL('../workers/ai.worker.ts', import.meta.url), {
+          type: 'module',
+        });
+      } catch {
+        this.workerFailed = true;
+        return null;
+      }
+
       this.worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
         const data = event.data;
         if (data.ok) {
@@ -33,17 +50,25 @@ class AIClient {
           const entry = this.pending.get(data.requestId);
           if (entry) {
             this.pending.delete(data.requestId);
-            entry.reject(new Error(data.error));
+            // Fallback to in-thread computation on worker error
+            entry.resolve(
+              computeAIMove(entry.state, entry.difficulty, data.requestId, entry.timeBudgetMs)
+            );
           }
         }
       };
-      this.worker.onerror = (err) => {
-        for (const [, entry] of this.pending) {
-          entry.reject(new Error(err.message || 'AI worker crashed'));
-        }
+
+      this.worker.onerror = () => {
+        this.workerFailed = true;
+        const entries = Array.from(this.pending.entries());
         this.pending.clear();
         this.worker?.terminate();
         this.worker = null;
+        for (const [reqId, entry] of entries) {
+          entry.resolve(
+            computeAIMove(entry.state, entry.difficulty, reqId, entry.timeBudgetMs)
+          );
+        }
       };
     }
     return this.worker;
@@ -54,11 +79,15 @@ class AIClient {
     const worker = this.ensureWorker();
 
     if (!worker) {
-      return Promise.resolve(computeAIMove(state, difficulty, requestId, timeBudgetMs));
+      return new Promise<AIResult>((resolve) => {
+        window.setTimeout(() => {
+          resolve(computeAIMove(state, difficulty, requestId, timeBudgetMs));
+        }, 16);
+      });
     }
 
     return new Promise<AIResult>((resolve, reject) => {
-      this.pending.set(requestId, { resolve, reject });
+      this.pending.set(requestId, { resolve, reject, state, difficulty, timeBudgetMs });
       const payload: AIRequest = { requestId, state, difficulty, timeBudgetMs };
       worker.postMessage(payload);
     });

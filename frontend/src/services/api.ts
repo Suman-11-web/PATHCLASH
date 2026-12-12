@@ -6,6 +6,13 @@ export interface DivisionDTO {
   color: string;
 }
 
+export interface PlayerPrivacyDTO {
+  profile_public: boolean;
+  allow_friend_requests: boolean;
+  show_online_status: boolean;
+  default_public_replays: boolean;
+}
+
 export interface PlayerProfileDTO {
   id: number;
   username: string;
@@ -20,6 +27,10 @@ export interface PlayerProfileDTO {
   draws: number;
   total_matches?: number;
   win_rate?: number;
+  is_staff?: boolean;
+  is_superuser?: boolean;
+  is_suspended?: boolean;
+  privacy?: PlayerPrivacyDTO;
 }
 
 export interface LeaderboardEntryDTO extends PlayerProfileDTO {
@@ -63,6 +74,7 @@ export interface PuzzleStatsDTO {
 
 export interface PublicProfileDTO {
   profile: PlayerProfileDTO;
+  is_private?: boolean;
   member_since: string;
   rating_history: RatingHistoryPointDTO[];
   mode_stats: Record<'ranked' | 'quick' | 'friend', ModeStatDTO>;
@@ -270,7 +282,26 @@ export interface TournamentDetailDTO extends TournamentSummaryDTO {
   matches: TournamentMatchDTO[];
 }
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api').replace(/\/$/, '');
+export interface PublicStatusDTO {
+  maintenance_mode: boolean;
+  maintenance_message: string;
+  announcements: Array<{ id: number; title: string; body: string; severity: 'info' | 'event' | 'warning'; created_at: string }>;
+  active_season: { code: string; name: string } | null;
+  enabled_themes: string[];
+}
+
+function resolveApiBase(): string {
+  const configured = (import.meta.env.VITE_API_BASE_URL || '').trim();
+  if (configured) {
+    return configured.replace(/\/$/, '');
+  }
+  if (import.meta.env.DEV && typeof window !== 'undefined' && window.location?.hostname) {
+    return `http://${window.location.hostname}:8000/api`;
+  }
+  return '/api';
+}
+
+const API_BASE = resolveApiBase();
 
 export class APIError extends Error {
   status: number;
@@ -340,10 +371,51 @@ export const api = {
   me: (token: string) =>
     request<{ profile: PlayerProfileDTO }>('/auth/me/', { token }),
 
-  leaderboard: (period: 'global' | 'weekly' | 'monthly' = 'global', q = '') => {
+  publicStatus: () => request<PublicStatusDTO>('/auth/public-status/'),
+
+  changePassword: (token: string, current_password: string, new_password: string) =>
+    request<{ status: string; token: string }>('/auth/change-password/', {
+      method: 'POST',
+      token,
+      body: { current_password, new_password },
+    }),
+
+  requestPasswordReset: (username: string) =>
+    request<{ status: string; message: string; debug_reset_token?: string }>('/auth/password-reset/request/', {
+      method: 'POST',
+      body: { username },
+    }),
+
+  confirmPasswordReset: (tokenStr: string, new_password: string) =>
+    request<{ status: string }>('/auth/password-reset/confirm/', {
+      method: 'POST',
+      body: { token: tokenStr, new_password },
+    }),
+
+  deleteAccount: (token: string, payload: { password?: string; confirm?: boolean }) =>
+    request<{ status: string }>('/auth/account/', { method: 'DELETE', token, body: payload }),
+
+  getPrivacy: (token: string) => request<{ privacy: PlayerPrivacyDTO }>('/auth/privacy/', { token }),
+
+  updatePrivacy: (token: string, patch: Partial<PlayerPrivacyDTO>) =>
+    request<{ privacy: PlayerPrivacyDTO }>('/auth/privacy/', { method: 'PATCH', token, body: patch }),
+
+  listBlocks: (token: string) =>
+    request<{ blocked_players: Array<{ username: string; display_name: string; created_at: string }> }>('/auth/blocks/', { token }),
+
+  blockPlayer: (token: string, username: string) =>
+    request<{ blocked: string }>('/auth/blocks/', { method: 'POST', token, body: { username } }),
+
+  unblockPlayer: (token: string, username: string) =>
+    request<{ unblocked: string }>(`/auth/blocks/${encodeURIComponent(username)}/`, { method: 'DELETE', token }),
+
+  reportPlayer: (token: string, payload: { username: string; category: string; details: string; match_id?: string | null }) =>
+    request<{ report_id: number; status: string }>('/auth/reports/', { method: 'POST', token, body: payload }),
+
+  leaderboard: (period: 'global' | 'seasonal' | 'weekly' | 'monthly' = 'global', q = '') => {
     const params = new URLSearchParams({ period });
     if (q.trim()) params.set('q', q.trim());
-    return request<{ period: string; players: LeaderboardEntryDTO[] }>(`/auth/leaderboard/?${params.toString()}`);
+    return request<{ period: string; season?: { code: string; name: string } | null; players: LeaderboardEntryDTO[] }>(`/auth/leaderboard/?${params.toString()}`);
   },
 
   playerProfile: (username: string, opts?: { mode?: string; result?: string; token?: string | null }) => {
@@ -550,4 +622,43 @@ export const api = {
       token,
       body: {},
     }),
+
+  // Super Admin API (requires server-verified is_staff / is_superuser)
+  adminOverview: (token: string) => request<any>('/admin/overview/', { token }),
+  adminUsers: (token: string, opts?: { q?: string; type?: string }) => {
+    const p = new URLSearchParams();
+    if (opts?.q) p.set('q', opts.q);
+    if (opts?.type) p.set('type', opts.type);
+    const qs = p.toString() ? `?${p.toString()}` : '';
+    return request<{ users: any[] }>(`/admin/users/${qs}`, { token });
+  },
+  adminModerateUser: (token: string, userId: number, payload: Record<string, unknown>) =>
+    request<any>(`/admin/users/${userId}/moderate/`, { method: 'POST', token, body: payload }),
+  adminMatchesAndRooms: (token: string) =>
+    request<{ rooms: any[]; matches: any[]; queues: any[] }>('/admin/matches/', { token }),
+  adminTerminateMatch: (token: string, matchId: string) =>
+    request<any>(`/admin/matches/${matchId}/terminate/`, { method: 'POST', token, body: {} }),
+  adminReports: (token: string, statusFilter = '') =>
+    request<{ reports: any[] }>(`/admin/reports/${statusFilter ? `?status=${statusFilter}` : ''}`, { token }),
+  adminResolveReport: (token: string, reportId: number, payload: { status: string; resolution_note: string; suspend_player?: boolean }) =>
+    request<any>(`/admin/reports/${reportId}/resolve/`, { method: 'POST', token, body: payload }),
+  adminAnnouncements: (token: string) => request<{ announcements: any[] }>('/admin/announcements/', { token }),
+  adminCreateAnnouncement: (token: string, payload: { title: string; body: string; severity: string }) =>
+    request<any>('/admin/announcements/', { method: 'POST', token, body: payload }),
+  adminToggleAnnouncement: (token: string, annId: number, is_active: boolean) =>
+    request<any>(`/admin/announcements/${annId}/`, { method: 'PATCH', token, body: { is_active } }),
+  adminDeleteAnnouncement: (token: string, annId: number) =>
+    request<any>(`/admin/announcements/${annId}/`, { method: 'DELETE', token }),
+  adminUpdateConfig: (token: string, patch: Record<string, unknown>) =>
+    request<any>('/admin/config/', { method: 'PATCH', token, body: patch }),
+  adminSeasons: (token: string) => request<{ seasons: any[]; achievements: any[] }>('/admin/seasons/', { token }),
+  adminCreateSeason: (token: string, payload: { code: string; name: string; description?: string; is_active?: boolean }) =>
+    request<any>('/admin/seasons/', { method: 'POST', token, body: payload }),
+  adminPuzzles: (token: string) => request<{ puzzles: any[] }>('/admin/puzzles/', { token }),
+  adminCreatePuzzle: (token: string, payload: Record<string, unknown>) =>
+    request<any>('/admin/puzzles/', { method: 'POST', token, body: payload }),
+  adminTournaments: (token: string) => request<{ tournaments: any[] }>('/admin/tournaments/', { token }),
+  adminCloseTournament: (token: string, tournamentId: string) =>
+    request<any>(`/admin/tournaments/${tournamentId}/close/`, { method: 'POST', token, body: {} }),
+  adminAuditLogs: (token: string) => request<{ logs: any[] }>('/admin/audit-logs/', { token }),
 };

@@ -580,3 +580,127 @@ def apply_authoritative_move(
             return match, None, 200
 
     return run_with_sqlite_retry(_execute)
+
+
+# Lightweight spectator presence tracker (in-memory per WSGI worker, 45s TTL)
+_SPECTATOR_SESSIONS: Dict[str, Dict[str, float]] = {}
+_SPECTATOR_TTL_SEC = 45.0
+_LAST_LIFECYCLE_SWEEP: float = 0.0
+
+
+def record_match_spectator(match_id: str, viewer_key: str) -> None:
+    now_ts = time.monotonic()
+    bucket = _SPECTATOR_SESSIONS.setdefault(str(match_id), {})
+    bucket[viewer_key] = now_ts
+    stale = [k for k, ts in bucket.items() if now_ts - ts > _SPECTATOR_TTL_SEC]
+    for k in stale:
+        bucket.pop(k, None)
+
+
+def get_match_spectator_count(match_id: str) -> int:
+    now_ts = time.monotonic()
+    bucket = _SPECTATOR_SESSIONS.get(str(match_id))
+    if not bucket:
+        return 0
+    stale = [k for k, ts in bucket.items() if now_ts - ts > _SPECTATOR_TTL_SEC]
+    for k in stale:
+        bucket.pop(k, None)
+    return len(bucket)
+
+
+def sweep_stale_lifecycle(*, force: bool = False) -> Dict[str, int]:
+    """Expires abandoned waiting rooms, stale matchmaking tickets, and timed-out/abandoned matches.
+
+    Preserves legitimate match histories — never deletes completed matches.
+    """
+    global _LAST_LIFECYCLE_SWEEP
+    from datetime import timedelta
+    from django.conf import settings as dj_settings
+    from apps.matchmaking.models import MatchmakingTicket
+
+    now_mono = time.monotonic()
+    if not force and (now_mono - _LAST_LIFECYCLE_SWEEP) < 10.0:
+        return {"expired_rooms": 0, "expired_tickets": 0, "timed_out_matches": 0, "abandoned_matches": 0}
+    _LAST_LIFECYCLE_SWEEP = now_mono
+
+    now = timezone.now()
+    room_cutoff = now - timedelta(minutes=getattr(dj_settings, "PATHCLASH_ROOM_EXPIRY_MINUTES", 15))
+    queue_cutoff = now - timedelta(minutes=getattr(dj_settings, "PATHCLASH_QUEUE_EXPIRY_MINUTES", 5))
+    abandon_cutoff = now - timedelta(minutes=getattr(dj_settings, "PATHCLASH_MATCH_ABANDON_MINUTES", 15))
+
+    expired_rooms = GameRoom.objects.filter(status="waiting", updated_at__lt=room_cutoff).update(
+        status="cancelled", updated_at=now
+    )
+    expired_tickets = MatchmakingTicket.objects.filter(
+        status="searching", updated_at__lt=queue_cutoff
+    ).update(status="cancelled", updated_at=now)
+
+    timed_out_matches = 0
+    abandoned_matches = 0
+    playing_ids = list(
+        GameMatch.objects.filter(status="playing").values_list("id", flat=True)[:100]
+    )
+    for mid in playing_ids:
+        def _check_one():
+            nonlocal timed_out_matches, abandoned_matches
+            with transaction.atomic():
+                try:
+                    m = GameMatch.objects.select_for_update().get(id=mid)
+                except GameMatch.DoesNotExist:
+                    return
+                if m.status != "playing":
+                    return
+                if finalize_timeout_if_needed(m):
+                    timed_out_matches += 1
+                    return
+                if m.updated_at < abandon_cutoff:
+                    p_ids = [u.id for u in m.get_players()]
+                    any_recent = PlayerProfile.objects.filter(
+                        user_id__in=p_ids, last_seen__gte=abandon_cutoff
+                    ).exists()
+                    if not any_recent:
+                        state = dict(m.state_json)
+                        state["status"] = "abandoned"
+                        state["winReason"] = "abandoned"
+                        m.state_json = state
+                        m.status = "abandoned"
+                        m.win_reason = "abandoned"
+                        m.finished_at = now
+                        m.last_turn_started_at = None
+                        m.state_version += 1
+                        m.save()
+                        if m.room:
+                            m.room.status = "finished"
+                            m.room.save(update_fields=["status", "updated_at"])
+                        abandoned_matches += 1
+        try:
+            run_with_sqlite_retry(_check_one)
+        except Exception:
+            continue
+
+    return {
+        "expired_rooms": expired_rooms,
+        "expired_tickets": expired_tickets,
+        "timed_out_matches": timed_out_matches,
+        "abandoned_matches": abandoned_matches,
+    }
+
+
+def compute_match_checksum(match: GameMatch) -> str:
+    """Deterministic short integrity checksum over authoritative match state."""
+    import hashlib
+    import json
+
+    canonical = json.dumps(
+        {
+            "id": str(match.id),
+            "v": match.state_version,
+            "s": match.status,
+            "ply": match.state_json.get("ply", 0),
+            "cur": match.current_player_index,
+            "walls": len(match.state_json.get("walls", [])),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]

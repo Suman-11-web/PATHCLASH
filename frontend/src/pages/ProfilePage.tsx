@@ -1,16 +1,26 @@
 import React, { useEffect, useState } from 'react';
 import {
   Award,
+  Ban,
+  Flag,
   Flame,
+  KeyRound,
+  Lock,
   PlayCircle,
   Shield,
   Sparkles,
   Swords,
+  Trash2,
   TrendingUp,
   Trophy,
   UserRound,
 } from 'lucide-react';
-import { api, type PublicProfileDTO, type RatingHistoryPointDTO } from '../services/api';
+import {
+  api,
+  type PlayerPrivacyDTO,
+  type PublicProfileDTO,
+  type RatingHistoryPointDTO,
+} from '../services/api';
 import { useAuthStore } from '../stores/useAuthStore';
 
 interface ProfilePageProps {
@@ -83,14 +93,26 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   onOpenReplay,
   onOpenAuth,
 }) => {
-  const { profile: myProfile, token } = useAuthStore();
+  const { profile: myProfile, token, logout } = useAuthStore();
   const targetUsername = username || myProfile?.username || null;
+  const isOwnProfile = Boolean(myProfile && targetUsername && myProfile.username.toLowerCase() === targetUsername.toLowerCase());
 
   const [data, setData] = useState<PublicProfileDTO | null>(null);
   const [loading, setLoading] = useState(Boolean(targetUsername));
   const [error, setError] = useState<string | null>(null);
   const [modeFilter, setModeFilter] = useState<string>('');
   const [resultFilter, setResultFilter] = useState<string>('');
+
+  // Account Security, Privacy, Report & Block state
+  const [privacy, setPrivacy] = useState<PlayerPrivacyDTO | null>(null);
+  const [blockedList, setBlockedList] = useState<Array<{ username: string; display_name: string }>>([]);
+  const [actionMsg, setActionMsg] = useState<string | null>(null);
+  const [currentPw, setCurrentPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [deletePw, setDeletePw] = useState('');
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportCategory, setReportCategory] = useState('stalling');
+  const [reportDetails, setReportDetails] = useState('');
 
   useEffect(() => {
     if (!targetUsername) {
@@ -107,7 +129,10 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         token,
       })
       .then((res) => {
-        if (!cancelled) setData(res);
+        if (!cancelled) {
+          setData(res);
+          if (res.profile.privacy) setPrivacy(res.profile.privacy);
+        }
       })
       .catch((err) => {
         if (!cancelled) setError(err instanceof Error ? err.message : 'Unable to load profile.');
@@ -119,6 +144,11 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       cancelled = true;
     };
   }, [targetUsername, modeFilter, resultFilter, token]);
+
+  useEffect(() => {
+    if (!isOwnProfile || !token) return;
+    api.listBlocks(token).then((r) => setBlockedList(r.blocked_players)).catch(() => {});
+  }, [isOwnProfile, token]);
 
   if (!targetUsername) {
     return (
@@ -170,8 +200,72 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   const division = p.division ?? { id: 'silver', label: 'Silver', color: '#94A3B8' };
   const unlockedCount = data.achievements.filter((a) => a.unlocked).length;
 
+  const handleTogglePrivacy = async (key: keyof PlayerPrivacyDTO) => {
+    if (!token || !privacy) return;
+    try {
+      const res = await api.updatePrivacy(token, { [key]: !privacy[key] });
+      setPrivacy(res.privacy);
+      setActionMsg('Privacy preference saved.');
+    } catch (err) {
+      setActionMsg(err instanceof Error ? err.message : 'Failed to update privacy.');
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token) return;
+    try {
+      await api.changePassword(token, currentPw, newPw);
+      setCurrentPw('');
+      setNewPw('');
+      setActionMsg('Password updated and session token rotated.');
+    } catch (err) {
+      setActionMsg(err instanceof Error ? err.message : 'Password change failed.');
+    }
+  };
+
+  const handleDeleteAccount = async () => {
+    if (!token) return;
+    try {
+      await api.deleteAccount(token, myProfile?.is_guest ? { confirm: true } : { password: deletePw });
+      await logout();
+      setActionMsg('Account deleted.');
+    } catch (err) {
+      setActionMsg(err instanceof Error ? err.message : 'Could not delete account.');
+    }
+  };
+
+  const handleBlockOther = async () => {
+    if (!token) return;
+    try {
+      await api.blockPlayer(token, p.username);
+      setActionMsg(`Blocked @${p.username}. You will no longer be matched together.`);
+    } catch (err) {
+      setActionMsg(err instanceof Error ? err.message : 'Could not block player.');
+    }
+  };
+
+  const handleReportOther = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token) return;
+    try {
+      await api.reportPlayer(token, { username: p.username, category: reportCategory, details: reportDetails });
+      setReportOpen(false);
+      setReportDetails('');
+      setActionMsg(`Report submitted against @${p.username} for moderation review.`);
+    } catch (err) {
+      setActionMsg(err instanceof Error ? err.message : 'Report failed.');
+    }
+  };
+
   return (
     <div className="mx-auto w-full max-w-6xl space-y-6 px-4 py-5 pb-24 lg:py-7 lg:pb-8">
+      {actionMsg && (
+        <div className="rounded-xl border border-[#8B5CF6]/40 bg-[#8B5CF6]/15 px-4 py-2.5 text-xs font-semibold text-[#E9D5FF]">
+          {actionMsg}
+        </div>
+      )}
+
       {/* Profile Hero */}
       <div className="rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-5">
         <div className="flex flex-wrap items-center justify-between gap-4">
@@ -199,213 +293,376 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
               <p className="mt-0.5 text-xs text-[var(--pc-text-muted)]">
                 @{p.username} · Joined {new Date(data.member_since).toLocaleDateString()}
               </p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-            <div className="rounded-xl border border-[var(--pc-border)] bg-[var(--pc-bg)]/60 px-3.5 py-2">
-              <div className="text-[10px] font-bold uppercase text-[var(--pc-text-muted)]">Elo Rating</div>
-              <div className="font-mono-num text-lg font-extrabold text-[#A78BFA]">{p.elo_rating}</div>
-            </div>
-            <div className="rounded-xl border border-[var(--pc-border)] bg-[var(--pc-bg)]/60 px-3.5 py-2">
-              <div className="text-[10px] font-bold uppercase text-[var(--pc-text-muted)]">Personal Best</div>
-              <div className="font-mono-num text-lg font-extrabold text-amber-300">{p.peak_rating}</div>
-            </div>
-            <div className="rounded-xl border border-[var(--pc-border)] bg-[var(--pc-bg)]/60 px-3.5 py-2">
-              <div className="text-[10px] font-bold uppercase text-[var(--pc-text-muted)]">W / L / D</div>
-              <div className="font-mono-num text-sm font-extrabold text-[var(--pc-text)]">
-                {p.wins} / {p.losses} / {p.draws}
-              </div>
-              <div className="text-[10px] text-emerald-400">{p.win_rate ?? 0}% win rate</div>
-            </div>
-            <div className="rounded-xl border border-[var(--pc-border)] bg-[var(--pc-bg)]/60 px-3.5 py-2">
-              <div className="text-[10px] font-bold uppercase text-[var(--pc-text-muted)]">Puzzles</div>
-              <div className="font-mono-num text-sm font-extrabold text-[#22D3EE]">
-                {data.puzzle_stats.puzzle_rating}
-              </div>
-              <div className="flex items-center gap-1 text-[10px] text-amber-300">
-                <Flame className="h-3 w-3" /> {data.puzzle_stats.daily_streak}d · {data.puzzle_stats.solved_count} solved
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Rating History Chart + Mode Breakdown */}
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
-        <div className="rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-5">
-          <div className="mb-3 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <TrendingUp className="h-4 w-4 text-[#8B5CF6]" />
-              <h2 className="text-sm font-bold text-[var(--pc-text)]">Elo Rating History</h2>
-            </div>
-            <span className="text-[11px] text-[var(--pc-text-muted)]">
-              {data.rating_history.length} ranked game{data.rating_history.length === 1 ? '' : 's'}
-            </span>
-          </div>
-          <EloChart history={data.rating_history} currentElo={p.elo_rating} />
-        </div>
-
-        <div className="rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-5">
-          <div className="mb-3 flex items-center gap-2">
-            <Swords className="h-4 w-4 text-[#22D3EE]" />
-            <h2 className="text-sm font-bold text-[var(--pc-text)]">Performance by Mode</h2>
-          </div>
-          <div className="space-y-3">
-            {(
-              [
-                { key: 'ranked', label: 'Ranked Arena', color: '#8B5CF6' },
-                { key: 'quick', label: 'Quick Play', color: '#22D3EE' },
-                { key: 'friend', label: 'Play with Friends', color: '#22C55E' },
-              ] as const
-            ).map((m) => {
-              const st = data.mode_stats[m.key];
-              return (
-                <div key={m.key} className="rounded-xl border border-[var(--pc-border)] bg-[var(--pc-bg)]/50 p-3">
-                  <div className="flex items-center justify-between text-xs font-bold">
-                    <span className="text-[var(--pc-text)]">{m.label}</span>
-                    <span className="font-mono-num text-[var(--pc-text-muted)]">
-                      {st.wins}W · {st.losses}L · {st.draws}D ({st.win_rate}%)
-                    </span>
-                  </div>
-                  <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--pc-elevated)]">
-                    <div
-                      className="h-full rounded-full transition-all"
-                      style={{ width: `${st.win_rate}%`, backgroundColor: m.color }}
-                    />
-                  </div>
+              {!isOwnProfile && token && (
+                <div className="mt-2 flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setReportOpen((v) => !v)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-bold text-amber-300"
+                  >
+                    <Flag className="h-3 w-3" /> Report
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleBlockOther()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/10 px-2.5 py-1 text-[11px] font-bold text-red-300"
+                  >
+                    <Ban className="h-3 w-3" /> Block
+                  </button>
                 </div>
-              );
-            })}
-          </div>
-        </div>
-      </div>
-
-      {/* Achievements */}
-      <div className="rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-5">
-        <div className="mb-3 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Award className="h-4 w-4 text-amber-400" />
-            <h2 className="text-sm font-bold text-[var(--pc-text)]">Achievements &amp; Progression</h2>
-          </div>
-          <span className="font-mono-num text-xs font-bold text-[#A78BFA]">
-            {unlockedCount} / {data.achievements.length} Unlocked
-          </span>
-        </div>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {data.achievements.map((a) => (
-            <div
-              key={a.code}
-              className={`rounded-xl border p-3 transition ${
-                a.unlocked
-                  ? 'border-[#8B5CF6]/40 bg-[#8B5CF6]/10'
-                  : 'border-[var(--pc-border)] bg-[var(--pc-bg)]/40 opacity-55'
-              }`}
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-extrabold text-[var(--pc-text)]">{a.title}</span>
-                {a.unlocked ? (
-                  <Sparkles className="h-3.5 w-3.5 text-amber-400" />
-                ) : (
-                  <Shield className="h-3.5 w-3.5 text-[var(--pc-text-muted)]" />
-                )}
-              </div>
-              <p className="mt-1 text-[11px] leading-snug text-[var(--pc-text-muted)]">
-                {a.description}
-              </p>
+              )}
             </div>
-          ))}
-        </div>
-      </div>
-
-      {/* Filterable Match History with Replay Studio Launch */}
-      <div className="rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-5">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Trophy className="h-4 w-4 text-emerald-400" />
-            <h2 className="text-sm font-bold text-[var(--pc-text)]">Match History</h2>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              aria-label="Filter by mode"
-              value={modeFilter}
-              onChange={(e) => setModeFilter(e.target.value)}
-              className="rounded-xl border border-[var(--pc-border)] bg-[var(--pc-elevated)] px-3 py-1.5 text-xs font-semibold text-[var(--pc-text)]"
-            >
-              <option value="">All Modes</option>
-              <option value="ranked">Ranked Arena</option>
-              <option value="quick">Quick Play</option>
-              <option value="friend">Play with Friends</option>
-            </select>
-            <select
-              aria-label="Filter by result"
-              value={resultFilter}
-              onChange={(e) => setResultFilter(e.target.value)}
-              className="rounded-xl border border-[var(--pc-border)] bg-[var(--pc-elevated)] px-3 py-1.5 text-xs font-semibold text-[var(--pc-text)]"
-            >
-              <option value="">All Results</option>
-              <option value="win">Wins</option>
-              <option value="loss">Losses</option>
-              <option value="draw">Draws</option>
-            </select>
-          </div>
-        </div>
-
-        {data.recent_matches.length === 0 ? (
-          <p className="py-6 text-center text-xs text-[var(--pc-text-muted)]">
-            No matches found for the selected filters.
-          </p>
-        ) : (
-          <div className="space-y-2">
-            {data.recent_matches.map((m) => {
-              const won = m.winner_id === p.id;
-              const isDraw = m.status === 'finished' && m.winner_id === null;
-              const opponent = m.players[0].id === p.id ? m.players[1] : m.players[0];
-              return (
-                <div
-                  key={m.id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--pc-border)] bg-[var(--pc-bg)]/50 px-3.5 py-2.5"
-                >
-                  <div className="flex items-center gap-3">
-                    <span
-                      className={`rounded-lg px-2 py-1 text-[10px] font-extrabold uppercase ${
-                        m.status !== 'finished'
-                          ? 'bg-cyan-500/15 text-cyan-300'
-                          : won
-                            ? 'bg-emerald-500/15 text-emerald-300'
-                            : isDraw
-                              ? 'bg-slate-500/20 text-slate-300'
-                              : 'bg-rose-500/15 text-rose-300'
-                      }`}
-                    >
-                      {m.status !== 'finished' ? 'Live' : won ? 'Win' : isDraw ? 'Draw' : 'Loss'}
-                    </span>
-                    <div>
-                      <div className="text-xs font-bold text-[var(--pc-text)]">
-                        vs {opponent.display_name}
-                      </div>
-                      <div className="font-mono-num text-[11px] capitalize text-[var(--pc-text-muted)]">
-                        {m.mode} · {m.board_size}×{m.board_size} · {m.ply} plies
-                      </div>
-                    </div>
-                  </div>
-
-                  {m.status === 'finished' && m.can_view_replay !== false && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenReplay(m.id)}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#8B5CF6]/15 px-3 py-1.5 text-xs font-bold text-[#A78BFA] hover:bg-[#8B5CF6]/25"
-                    >
-                      <PlayCircle className="h-3.5 w-3.5" /> Replay &amp; Analyze
-                    </button>
-                  )}
+          {!data.is_private && (
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+              <div className="rounded-xl border border-[var(--pc-border)] bg-[var(--pc-bg)]/60 px-3.5 py-2">
+                <div className="text-[10px] font-bold uppercase text-[var(--pc-text-muted)]">Elo Rating</div>
+                <div className="font-mono-num text-lg font-extrabold text-[#A78BFA]">{p.elo_rating}</div>
+              </div>
+              <div className="rounded-xl border border-[var(--pc-border)] bg-[var(--pc-bg)]/60 px-3.5 py-2">
+                <div className="text-[10px] font-bold uppercase text-[var(--pc-text-muted)]">Personal Best</div>
+                <div className="font-mono-num text-lg font-extrabold text-amber-300">{p.peak_rating}</div>
+              </div>
+              <div className="rounded-xl border border-[var(--pc-border)] bg-[var(--pc-bg)]/60 px-3.5 py-2">
+                <div className="text-[10px] font-bold uppercase text-[var(--pc-text-muted)]">W / L / D</div>
+                <div className="font-mono-num text-sm font-extrabold text-[var(--pc-text)]">
+                  {p.wins} / {p.losses} / {p.draws}
                 </div>
-              );
-            })}
-          </div>
+                <div className="text-[10px] text-emerald-400">{p.win_rate ?? 0}% win rate</div>
+              </div>
+              <div className="rounded-xl border border-[var(--pc-border)] bg-[var(--pc-bg)]/60 px-3.5 py-2">
+                <div className="text-[10px] font-bold uppercase text-[var(--pc-text-muted)]">Puzzles</div>
+                <div className="font-mono-num text-sm font-extrabold text-[#22D3EE]">
+                  {data.puzzle_stats.puzzle_rating}
+                </div>
+                <div className="flex items-center gap-1 text-[10px] text-amber-300">
+                  <Flame className="h-3 w-3" /> {data.puzzle_stats.daily_streak}d · {data.puzzle_stats.solved_count} solved
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {reportOpen && (
+          <form onSubmit={handleReportOther} className="mt-4 space-y-2 rounded-xl border border-amber-500/30 bg-[var(--pc-bg)]/70 p-4 text-xs">
+            <div className="font-bold text-amber-300">Report @{p.username}</div>
+            <select
+              value={reportCategory}
+              onChange={(e) => setReportCategory(e.target.value)}
+              className="w-full rounded-lg border border-[var(--pc-border)] bg-[var(--pc-surface)] px-3 py-2"
+            >
+              <option value="cheating">Suspected Engine / Fair-Play Violation</option>
+              <option value="stalling">Intentional Stalling / Timeout Abuse</option>
+              <option value="harassment">Unsporting Behavior</option>
+              <option value="inappropriate_name">Inappropriate Username</option>
+              <option value="other">Other</option>
+            </select>
+            <textarea
+              value={reportDetails}
+              onChange={(e) => setReportDetails(e.target.value)}
+              placeholder="Describe the incident..."
+              rows={2}
+              className="w-full rounded-lg border border-[var(--pc-border)] bg-[var(--pc-surface)] px-3 py-2"
+            />
+            <button type="submit" className="rounded-lg bg-amber-500 px-3.5 py-1.5 font-bold text-[#090D19]">
+              Submit Report
+            </button>
+          </form>
         )}
       </div>
+
+      {data.is_private ? (
+        <div className="rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-8 text-center">
+          <Lock className="mx-auto h-8 w-8 text-[var(--pc-text-muted)]" />
+          <h2 className="mt-2 text-sm font-bold text-[var(--pc-text)]">This Profile is Private</h2>
+          <p className="mt-1 text-xs text-[var(--pc-text-muted)]">
+            This player has chosen to keep their detailed match history and statistics private.
+          </p>
+        </div>
+      ) : (
+        <>
+          {/* Rating History Chart + Mode Breakdown */}
+          <div className="grid gap-6 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+            <div className="rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-5">
+              <div className="mb-3 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <TrendingUp className="h-4 w-4 text-[#8B5CF6]" />
+                  <h2 className="text-sm font-bold text-[var(--pc-text)]">Elo Rating History</h2>
+                </div>
+                <span className="text-[11px] text-[var(--pc-text-muted)]">
+                  {data.rating_history.length} ranked game{data.rating_history.length === 1 ? '' : 's'}
+                </span>
+              </div>
+              <EloChart history={data.rating_history} currentElo={p.elo_rating} />
+            </div>
+
+            <div className="rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-5">
+              <div className="mb-3 flex items-center gap-2">
+                <Swords className="h-4 w-4 text-[#22D3EE]" />
+                <h2 className="text-sm font-bold text-[var(--pc-text)]">Performance by Mode</h2>
+              </div>
+              <div className="space-y-3">
+                {(
+                  [
+                    { key: 'ranked', label: 'Ranked Arena', color: '#8B5CF6' },
+                    { key: 'quick', label: 'Quick Play', color: '#22D3EE' },
+                    { key: 'friend', label: 'Play with Friends', color: '#22C55E' },
+                  ] as const
+                ).map((m) => {
+                  const st = data.mode_stats[m.key] ?? { wins: 0, losses: 0, draws: 0, win_rate: 0 };
+                  return (
+                    <div key={m.key} className="rounded-xl border border-[var(--pc-border)] bg-[var(--pc-bg)]/50 p-3">
+                      <div className="flex items-center justify-between text-xs font-bold">
+                        <span className="text-[var(--pc-text)]">{m.label}</span>
+                        <span className="font-mono-num text-[var(--pc-text-muted)]">
+                          {st.wins}W · {st.losses}L · {st.draws}D ({st.win_rate}%)
+                        </span>
+                      </div>
+                      <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--pc-elevated)]">
+                        <div
+                          className="h-full rounded-full transition-all"
+                          style={{ width: `${st.win_rate}%`, backgroundColor: m.color }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* Achievements */}
+          <div className="rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-5">
+            <div className="mb-3 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Award className="h-4 w-4 text-amber-400" />
+                <h2 className="text-sm font-bold text-[var(--pc-text)]">Achievements &amp; Progression</h2>
+              </div>
+              <span className="font-mono-num text-xs font-bold text-[#A78BFA]">
+                {unlockedCount} / {data.achievements.length} Unlocked
+              </span>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              {data.achievements.map((a) => (
+                <div
+                  key={a.code}
+                  className={`rounded-xl border p-3 transition ${
+                    a.unlocked
+                      ? 'border-[#8B5CF6]/40 bg-[#8B5CF6]/10'
+                      : 'border-[var(--pc-border)] bg-[var(--pc-bg)]/40 opacity-55'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-extrabold text-[var(--pc-text)]">{a.title}</span>
+                    {a.unlocked ? (
+                      <Sparkles className="h-3.5 w-3.5 text-amber-400" />
+                    ) : (
+                      <Shield className="h-3.5 w-3.5 text-[var(--pc-text-muted)]" />
+                    )}
+                  </div>
+                  <p className="mt-1 text-[11px] leading-snug text-[var(--pc-text-muted)]">{a.description}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Filterable Match History */}
+          <div className="rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-5">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Trophy className="h-4 w-4 text-emerald-400" />
+                <h2 className="text-sm font-bold text-[var(--pc-text)]">Match History</h2>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label="Filter by mode"
+                  value={modeFilter}
+                  onChange={(e) => setModeFilter(e.target.value)}
+                  className="rounded-xl border border-[var(--pc-border)] bg-[var(--pc-elevated)] px-3 py-1.5 text-xs font-semibold text-[var(--pc-text)]"
+                >
+                  <option value="">All Modes</option>
+                  <option value="ranked">Ranked Arena</option>
+                  <option value="quick">Quick Play</option>
+                  <option value="friend">Play with Friends</option>
+                  <option value="four_player">Four-Player Arena</option>
+                  <option value="tournament">Tournament</option>
+                </select>
+                <select
+                  aria-label="Filter by result"
+                  value={resultFilter}
+                  onChange={(e) => setResultFilter(e.target.value)}
+                  className="rounded-xl border border-[var(--pc-border)] bg-[var(--pc-elevated)] px-3 py-1.5 text-xs font-semibold text-[var(--pc-text)]"
+                >
+                  <option value="">All Results</option>
+                  <option value="win">Wins</option>
+                  <option value="loss">Losses</option>
+                  <option value="draw">Draws</option>
+                </select>
+              </div>
+            </div>
+
+            {data.recent_matches.length === 0 ? (
+              <p className="py-6 text-center text-xs text-[var(--pc-text-muted)]">
+                No matches found for the selected filters.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {data.recent_matches.map((m) => {
+                  const won = m.winner_id === p.id;
+                  const isDraw = m.status === 'finished' && m.winner_id === null;
+                  const others = m.players.filter((pl) => pl.id !== p.id).map((pl) => pl.display_name).join(', ');
+                  return (
+                    <div
+                      key={m.id}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--pc-border)] bg-[var(--pc-bg)]/50 px-3.5 py-2.5"
+                    >
+                      <div className="flex items-center gap-3">
+                        <span
+                          className={`rounded-lg px-2 py-1 text-[10px] font-extrabold uppercase ${
+                            m.status !== 'finished'
+                              ? 'bg-cyan-500/15 text-cyan-300'
+                              : won
+                                ? 'bg-emerald-500/15 text-emerald-300'
+                                : isDraw
+                                  ? 'bg-slate-500/20 text-slate-300'
+                                  : 'bg-rose-500/15 text-rose-300'
+                          }`}
+                        >
+                          {m.status !== 'finished' ? 'Live' : won ? 'Win' : isDraw ? 'Draw' : 'Loss'}
+                        </span>
+                        <div>
+                          <div className="text-xs font-bold text-[var(--pc-text)]">vs {others || 'Opponent'}</div>
+                          <div className="font-mono-num text-[11px] capitalize text-[var(--pc-text-muted)]">
+                            {m.mode} · {m.board_size}×{m.board_size} · {m.ply} plies
+                          </div>
+                        </div>
+                      </div>
+
+                      {m.status === 'finished' && m.can_view_replay !== false && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenReplay(m.id)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#8B5CF6]/15 px-3 py-1.5 text-xs font-bold text-[#A78BFA] hover:bg-[#8B5CF6]/25"
+                        >
+                          <PlayCircle className="h-3.5 w-3.5" /> Replay &amp; Analyze
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </>
+      )}
+
+      {/* Own Account Security, Privacy & Blocked Players */}
+      {isOwnProfile && token && (
+        <div className="grid gap-6 lg:grid-cols-2">
+          {privacy && (
+            <div className="space-y-3 rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-5">
+              <div className="flex items-center gap-2 text-sm font-bold text-[var(--pc-text)]">
+                <Lock className="h-4 w-4 text-[#22D3EE]" /> Privacy Controls
+              </div>
+              {(
+                [
+                  ['profile_public', 'Public Profile & Match History'],
+                  ['show_online_status', 'Show Online Presence'],
+                  ['default_public_replays', 'Make New Replays Public by Default'],
+                  ['allow_friend_requests', 'Allow Private Room Invites'],
+                ] as Array<[keyof PlayerPrivacyDTO, string]>
+              ).map(([key, label]) => (
+                <label key={key} className="flex items-center justify-between rounded-xl bg-[var(--pc-bg)]/50 px-3.5 py-2.5 text-xs">
+                  <span className="font-semibold text-[var(--pc-text)]">{label}</span>
+                  <input
+                    type="checkbox"
+                    checked={privacy[key]}
+                    onChange={() => void handleTogglePrivacy(key)}
+                    className="h-4 w-4 accent-[#8B5CF6]"
+                  />
+                </label>
+              ))}
+
+              {blockedList.length > 0 && (
+                <div className="pt-2">
+                  <div className="text-xs font-bold text-[var(--pc-text-muted)]">Blocked Players</div>
+                  <div className="mt-1.5 space-y-1">
+                    {blockedList.map((b) => (
+                      <div key={b.username} className="flex items-center justify-between rounded-lg bg-[var(--pc-bg)]/50 px-3 py-1.5 text-xs">
+                        <span>@{b.username}</span>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await api.unblockPlayer(token, b.username);
+                            setBlockedList((prev) => prev.filter((x) => x.username !== b.username));
+                          }}
+                          className="text-[11px] font-bold text-[#A78BFA] hover:underline"
+                        >
+                          Unblock
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="space-y-4 rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-5">
+            {!myProfile?.is_guest && (
+              <form onSubmit={handleChangePassword} className="space-y-2.5">
+                <div className="flex items-center gap-2 text-sm font-bold text-[var(--pc-text)]">
+                  <KeyRound className="h-4 w-4 text-[#8B5CF6]" /> Change Password
+                </div>
+                <input
+                  type="password"
+                  placeholder="Current password"
+                  value={currentPw}
+                  onChange={(e) => setCurrentPw(e.target.value)}
+                  required
+                  className="w-full rounded-xl border border-[var(--pc-border)] bg-[var(--pc-bg)] px-3 py-2 text-xs"
+                />
+                <input
+                  type="password"
+                  placeholder="New password (min 8 chars)"
+                  value={newPw}
+                  onChange={(e) => setNewPw(e.target.value)}
+                  minLength={8}
+                  required
+                  className="w-full rounded-xl border border-[var(--pc-border)] bg-[var(--pc-bg)] px-3 py-2 text-xs"
+                />
+                <button type="submit" className="rounded-xl bg-[#8B5CF6] px-4 py-2 text-xs font-bold text-white">
+                  Update Password
+                </button>
+              </form>
+            )}
+
+            <div className="border-t border-[var(--pc-border)] pt-3">
+              <div className="flex items-center gap-2 text-xs font-bold text-red-300">
+                <Trash2 className="h-3.5 w-3.5" /> Danger Zone — Delete Account
+              </div>
+              {!myProfile?.is_guest && (
+                <input
+                  type="password"
+                  placeholder="Confirm password to permanently delete account"
+                  value={deletePw}
+                  onChange={(e) => setDeletePw(e.target.value)}
+                  className="mt-2 w-full rounded-xl border border-red-500/30 bg-[var(--pc-bg)] px-3 py-2 text-xs"
+                />
+              )}
+              <button
+                type="button"
+                onClick={() => void handleDeleteAccount()}
+                className="mt-2 rounded-xl border border-red-500/40 bg-red-500/15 px-3.5 py-2 text-xs font-bold text-red-200 hover:bg-red-500/25"
+              >
+                {myProfile?.is_guest ? 'Delete Guest Session' : 'Permanently Delete Account'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

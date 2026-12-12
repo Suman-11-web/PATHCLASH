@@ -1,16 +1,23 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import {
+  AlertTriangle,
+  Award,
   BookOpen,
   Home,
   LogIn,
   LogOut,
+  Megaphone,
   Moon,
   Palette,
   Puzzle,
+  RefreshCw,
+  Shield,
   Sun,
   Swords,
   Trophy,
   UserRound,
+  Wifi,
+  WifiOff,
 } from 'lucide-react';
 import { AuthModal } from './components/AuthModal';
 import { BrandLogo } from './components/BrandLogo';
@@ -18,28 +25,50 @@ import { LeaderboardPage } from './pages/LeaderboardPage';
 import { LobbyPage } from './pages/LobbyPage';
 import { MatchPage } from './pages/MatchPage';
 import { OnlineMatchPage } from './pages/OnlineMatchPage';
-import { ProfilePage } from './pages/ProfilePage';
-import { PuzzlesPage } from './pages/PuzzlesPage';
-import { ReplayStudioPage } from './pages/ReplayStudioPage';
 import { RoomWaitingPage } from './pages/RoomWaitingPage';
-import { SettingsPage } from './pages/SettingsPage';
-import { TutorialPage } from './pages/TutorialPage';
+import { api, type PublicStatusDTO } from './services/api';
 import { useAuthStore } from './stores/useAuthStore';
 import { useGameStore } from './stores/useGameStore';
 import { useOnlineStore } from './stores/useOnlineStore';
+import { usePwaStore } from './stores/usePwaStore';
 import { useSettingsStore } from './stores/useSettingsStore';
+
+// Lazy-loaded secondary views to keep initial JS bundle fast & compact
+const ProfilePage = lazy(() =>
+  import('./pages/ProfilePage').then((m) => ({ default: m.ProfilePage }))
+);
+const PuzzlesPage = lazy(() =>
+  import('./pages/PuzzlesPage').then((m) => ({ default: m.PuzzlesPage }))
+);
+const ReplayStudioPage = lazy(() =>
+  import('./pages/ReplayStudioPage').then((m) => ({ default: m.ReplayStudioPage }))
+);
+const SettingsPage = lazy(() =>
+  import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage }))
+);
+const TournamentsPage = lazy(() =>
+  import('./pages/TournamentsPage').then((m) => ({ default: m.TournamentsPage }))
+);
+const TutorialPage = lazy(() =>
+  import('./pages/TutorialPage').then((m) => ({ default: m.TutorialPage }))
+);
+const AdminDashboardPage = lazy(() =>
+  import('./pages/AdminDashboardPage').then((m) => ({ default: m.AdminDashboardPage }))
+);
 
 type ActiveView =
   | 'lobby'
   | 'match'
   | 'online_match'
   | 'room'
+  | 'tournaments'
   | 'puzzles'
   | 'leaderboard'
   | 'profile'
   | 'replay'
   | 'tutorial'
-  | 'settings';
+  | 'settings'
+  | 'admin';
 
 export const App: React.FC = () => {
   const [view, setView] = useState<ActiveView>('lobby');
@@ -47,14 +76,29 @@ export const App: React.FC = () => {
   const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
   const [selectedProfileUsername, setSelectedProfileUsername] = useState<string | null>(null);
   const [selectedReplayMatchId, setSelectedReplayMatchId] = useState<string | null>(null);
+  const [publicStatus, setPublicStatus] = useState<PublicStatusDTO | null>(null);
 
   const { uiTheme, toggleUITheme, reducedMotion, highContrast } = useSettingsStore();
   const { profile, refreshProfile, logout } = useAuthStore();
+  const { isOnline, updateAvailable, initPwa, applyUpdate } = usePwaStore();
   const startMatch = useGameStore((s) => s.startMatch);
   const gamePly = useGameStore((s) => s.game.ply);
   const { match: onlineMatch, loadMatch, joinRoomByCode } = useOnlineStore();
 
-  // Sync theme, reduced-motion, and high-contrast classes onto <html>
+  const isAdmin = Boolean(profile?.is_staff || profile?.is_superuser);
+
+  useEffect(() => {
+    initPwa();
+  }, [initPwa]);
+
+  useEffect(() => {
+    if (!isOnline) return;
+    api
+      .publicStatus()
+      .then((st) => setPublicStatus(st))
+      .catch(() => {});
+  }, [isOnline]);
+
   useEffect(() => {
     const root = document.documentElement;
     root.classList.toggle('dark', uiTheme === 'dark');
@@ -63,7 +107,6 @@ export const App: React.FC = () => {
     root.classList.toggle('high-contrast', highContrast);
   }, [uiTheme, reducedMotion, highContrast]);
 
-  // Hydrate profile & handle URL deep links (?match=<id>, ?join=<CODE>, ?replay=<id>)
   useEffect(() => {
     void refreshProfile();
     const params = new URLSearchParams(window.location.search);
@@ -102,6 +145,7 @@ export const App: React.FC = () => {
 
   const navItems: Array<{ id: ActiveView; label: string; testId: string; icon: React.ReactNode }> = [
     { id: 'lobby', label: 'Play', testId: 'nav-play', icon: <Home className="h-4 w-4" /> },
+    { id: 'tournaments', label: 'Tournaments', testId: 'nav-tournaments', icon: <Award className="h-4 w-4" /> },
     { id: 'puzzles', label: 'Puzzles', testId: 'nav-puzzles', icon: <Puzzle className="h-4 w-4" /> },
     { id: 'leaderboard', label: 'Rankings', testId: 'nav-rankings', icon: <Trophy className="h-4 w-4" /> },
     { id: 'profile', label: 'Profile', testId: 'nav-profile', icon: <UserRound className="h-4 w-4" /> },
@@ -113,13 +157,16 @@ export const App: React.FC = () => {
     },
     { id: 'tutorial', label: 'How to Play', testId: 'nav-tutorial', icon: <BookOpen className="h-4 w-4" /> },
     { id: 'settings', label: 'Board Studio', testId: 'nav-settings', icon: <Palette className="h-4 w-4" /> },
+    ...(isAdmin
+      ? [{ id: 'admin' as ActiveView, label: 'Super Admin', testId: 'nav-admin', icon: <Shield className="h-4 w-4" /> }]
+      : []),
   ];
 
   const mobileNavItems: Array<{ id: ActiveView; label: string; icon: React.ReactNode }> = [
     { id: 'lobby', label: 'Play', icon: <Home className="h-4 w-4" /> },
+    { id: 'tournaments', label: 'Tourneys', icon: <Award className="h-4 w-4" /> },
     { id: 'puzzles', label: 'Puzzles', icon: <Puzzle className="h-4 w-4" /> },
     { id: 'leaderboard', label: 'Rankings', icon: <Trophy className="h-4 w-4" /> },
-    { id: 'profile', label: 'Profile', icon: <UserRound className="h-4 w-4" /> },
     { id: 'settings', label: 'Studio', icon: <Palette className="h-4 w-4" /> },
   ];
 
@@ -228,6 +275,18 @@ export const App: React.FC = () => {
             </div>
           )}
 
+          <div
+            data-testid="network-status-badge"
+            className={`flex items-center justify-between rounded-xl border px-3 py-1.5 text-[11px] font-semibold ${
+              isOnline
+                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                : 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+            }`}
+          >
+            <span>{isOnline ? 'Online' : 'Offline Mode'}</span>
+            {isOnline ? <Wifi className="h-3.5 w-3.5" /> : <WifiOff className="h-3.5 w-3.5" />}
+          </div>
+
           <button
             type="button"
             onClick={toggleUITheme}
@@ -248,6 +307,16 @@ export const App: React.FC = () => {
               <BrandLogo compact={false} />
             </button>
             <div className="flex items-center gap-2">
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setView('admin')}
+                  aria-label="Super Admin"
+                  className="rounded-lg border border-[#8B5CF6]/50 bg-[#8B5CF6]/15 p-2 text-[#C4B5FD]"
+                >
+                  <Shield className="h-4 w-4" />
+                </button>
+              )}
               {profile ? (
                 <button
                   type="button"
@@ -277,68 +346,117 @@ export const App: React.FC = () => {
           </header>
         )}
 
+        {publicStatus?.maintenance_mode && (
+          <div className="flex items-center gap-2 border-b border-amber-500/40 bg-amber-500/15 px-4 py-2 text-xs font-semibold text-amber-200">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>{publicStatus.maintenance_message || 'Scheduled maintenance in progress.'}</span>
+          </div>
+        )}
+
+        {publicStatus && publicStatus.announcements.length > 0 && !isInMatchView && (
+          <div className="flex items-center gap-2 border-b border-[#22D3EE]/30 bg-[#22D3EE]/10 px-4 py-2 text-xs text-[#CFFAFE]">
+            <Megaphone className="h-3.5 w-3.5 shrink-0 text-[#22D3EE]" />
+            <span className="font-bold">{publicStatus.announcements[0].title}:</span>
+            <span className="truncate">{publicStatus.announcements[0].body}</span>
+          </div>
+        )}
+
+        {updateAvailable && (
+          <div className="flex items-center justify-between gap-3 border-b border-[#8B5CF6]/40 bg-[#8B5CF6]/15 px-4 py-2 text-xs font-semibold text-[#E9D5FF]">
+            <span>A new version of PathClash is ready.</span>
+            <button
+              type="button"
+              onClick={applyUpdate}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#8B5CF6] px-3 py-1 text-xs font-bold text-white hover:bg-[#7C3AED]"
+            >
+              <RefreshCw className="h-3 w-3" /> Reload Now
+            </button>
+          </div>
+        )}
+
         <main className="flex-1">
-          {view === 'lobby' && (
-            <LobbyPage
-              onEnterOfflineMatch={() => setView('match')}
-              onEnterOnlineMatch={() => setView('online_match')}
-              onEnterRoom={() => setView('room')}
-              onOpenTutorial={() => setView('tutorial')}
-              onOpenSettings={() => setView('settings')}
-              onOpenAuth={openAuth}
-              onOpenPuzzles={() => setView('puzzles')}
-              onOpenLeaderboard={() => setView('leaderboard')}
-              onOpenProfile={openProfile}
-              onOpenReplay={openReplay}
-            />
-          )}
-          {view === 'room' && (
-            <RoomWaitingPage
-              onMatchStarted={() => setView('online_match')}
-              onLeave={() => setView('lobby')}
-            />
-          )}
-          {view === 'online_match' && (
-            <OnlineMatchPage
-              onBackToLobby={() => setView('lobby')}
-              onOpenSettings={() => setView('settings')}
-              onOpenReplay={openReplay}
-            />
-          )}
-          {view === 'match' && (
-            <MatchPage
-              onBackToLobby={() => setView('lobby')}
-              onOpenSettings={() => setView('settings')}
-            />
-          )}
-          {view === 'puzzles' && <PuzzlesPage />}
-          {view === 'leaderboard' && (
-            <LeaderboardPage onSelectPlayer={(uname) => openProfile(uname)} />
-          )}
-          {view === 'profile' && (
-            <ProfilePage
-              username={selectedProfileUsername}
-              onOpenReplay={openReplay}
-              onOpenAuth={openAuth}
-            />
-          )}
-          {view === 'replay' && (
-            <ReplayStudioPage
-              matchId={selectedReplayMatchId}
-              onBack={() => setView('lobby')}
-              onOpenProfile={(uname) => openProfile(uname)}
-            />
-          )}
-          {view === 'tutorial' && (
-            <TutorialPage
-              onBack={() => setView('lobby')}
-              onStartComputerMatch={() => {
-                startMatch({ mode: 'computer', aiDifficulty: 'beginner' });
-                setView('match');
-              }}
-            />
-          )}
-          {view === 'settings' && <SettingsPage onBack={() => setView('lobby')} />}
+          <Suspense
+            fallback={
+              <div className="flex items-center justify-center py-16 text-xs text-[var(--pc-text-muted)]">
+                Loading view…
+              </div>
+            }
+          >
+            {view === 'lobby' && (
+              <LobbyPage
+                onEnterOfflineMatch={() => setView('match')}
+                onEnterOnlineMatch={() => setView('online_match')}
+                onEnterRoom={() => setView('room')}
+                onOpenTutorial={() => setView('tutorial')}
+                onOpenSettings={() => setView('settings')}
+                onOpenAuth={openAuth}
+                onOpenPuzzles={() => setView('puzzles')}
+                onOpenLeaderboard={() => setView('leaderboard')}
+                onOpenTournaments={() => setView('tournaments')}
+                onOpenProfile={openProfile}
+                onOpenReplay={openReplay}
+              />
+            )}
+            {view === 'tournaments' && (
+              <TournamentsPage
+                onOpenMatch={(matchId) => {
+                  void loadMatch(matchId).then((ok) => {
+                    if (ok) setView('online_match');
+                  });
+                }}
+                onOpenReplay={openReplay}
+                onOpenProfile={openProfile}
+              />
+            )}
+            {view === 'room' && (
+              <RoomWaitingPage
+                onMatchStarted={() => setView('online_match')}
+                onLeave={() => setView('lobby')}
+              />
+            )}
+            {view === 'online_match' && (
+              <OnlineMatchPage
+                onBackToLobby={() => setView('lobby')}
+                onOpenSettings={() => setView('settings')}
+                onOpenReplay={openReplay}
+              />
+            )}
+            {view === 'match' && (
+              <MatchPage
+                onBackToLobby={() => setView('lobby')}
+                onOpenSettings={() => setView('settings')}
+              />
+            )}
+            {view === 'puzzles' && <PuzzlesPage />}
+            {view === 'leaderboard' && (
+              <LeaderboardPage onSelectPlayer={(uname) => openProfile(uname)} />
+            )}
+            {view === 'profile' && (
+              <ProfilePage
+                username={selectedProfileUsername}
+                onOpenReplay={openReplay}
+                onOpenAuth={openAuth}
+              />
+            )}
+            {view === 'replay' && (
+              <ReplayStudioPage
+                matchId={selectedReplayMatchId}
+                onBack={() => setView('lobby')}
+                onOpenProfile={(uname) => openProfile(uname)}
+              />
+            )}
+            {view === 'tutorial' && (
+              <TutorialPage
+                onBack={() => setView('lobby')}
+                onStartComputerMatch={() => {
+                  startMatch({ mode: 'computer', aiDifficulty: 'beginner' });
+                  setView('match');
+                }}
+              />
+            )}
+            {view === 'settings' && <SettingsPage />}
+            {view === 'admin' && <AdminDashboardPage onOpenReplay={openReplay} />}
+          </Suspense>
         </main>
 
         {/* Mobile Bottom Navigation Bar */}

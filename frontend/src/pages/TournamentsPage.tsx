@@ -94,6 +94,7 @@ export const TournamentsPage: React.FC<TournamentsPageProps> = ({
     setError(null);
     try {
       const activeToken = await ensureSession();
+      if (!activeToken) throw new Error('Unable to start session.');
       const res = await api.createTournament(activeToken, {
         title: title.trim(),
         format,
@@ -119,6 +120,7 @@ export const TournamentsPage: React.FC<TournamentsPageProps> = ({
     setError(null);
     try {
       const activeToken = await ensureSession();
+      if (!activeToken) throw new Error('Unable to start session.');
       const res = await api.joinTournament(id, activeToken);
       setSelected(res.tournament);
       void fetchList();
@@ -136,6 +138,7 @@ export const TournamentsPage: React.FC<TournamentsPageProps> = ({
     setError(null);
     try {
       const activeToken = await ensureSession();
+      if (!activeToken) throw new Error('Unable to start session.');
       const res = await api.joinTournamentByCode(inviteInput.trim().toUpperCase(), activeToken);
       setInviteInput('');
       setSelected(res.tournament);
@@ -152,6 +155,7 @@ export const TournamentsPage: React.FC<TournamentsPageProps> = ({
     setError(null);
     try {
       const activeToken = await ensureSession();
+      if (!activeToken) throw new Error('Unable to start session.');
       const res = await api.startTournament(id, activeToken);
       setSelected(res.tournament);
       void fetchList();

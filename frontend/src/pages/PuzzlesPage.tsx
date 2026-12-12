@@ -7,11 +7,20 @@ import {
   RotateCcw,
   Sparkles,
   Trophy,
+  WifiOff,
 } from 'lucide-react';
 import { GameBoard } from '../components/GameBoard';
+import { applyMove, createInitialState, validateMove } from '../game-engine';
 import type { GameState, MoveAction, WallOrientation } from '../game-engine/types';
 import { api, type PuzzleDTO, type PuzzleStatsDTO } from '../services/api';
+import {
+  cachePuzzlesCatalog,
+  loadCachedPuzzlesCatalog,
+  loadOfflinePuzzleProgress,
+  saveOfflinePuzzleSolved,
+} from '../services/offlineDb';
 import { useAuthStore } from '../stores/useAuthStore';
+import { usePwaStore } from '../stores/usePwaStore';
 import type { InputMode } from '../stores/useGameStore';
 
 const DIFFICULTIES = ['all', 'beginner', 'casual', 'intermediate', 'advanced', 'expert'] as const;
@@ -22,8 +31,34 @@ const CATEGORIES = [
   { id: 'multi_move', label: 'Multi-Move' },
 ] as const;
 
+const OFFLINE_FALLBACK_PUZZLES: PuzzleDTO[] = [
+  {
+    slug: 'offline-sprint-finish',
+    title: 'Final Step Sprint (Offline)',
+    description: 'Your pawn stands one square from the North goal edge. Step straight across to claim victory.',
+    difficulty: 'beginner',
+    category: 'best_move',
+    rating: 1000,
+    hint: 'Move your pawn directly north onto row 0.',
+    explanation: 'Stepping onto the goal edge wins immediately before the opponent can block.',
+    initial_state: (() => {
+      const s = createInitialState({ boardSize: 9, wallsPerPlayer: 4 });
+      s.players[0].position = { row: 1, col: 4 };
+      s.players[1].position = { row: 6, col: 4 };
+      return s;
+    })(),
+    total_steps: 1,
+    is_daily: false,
+    solved: false,
+    attempts_count: 0,
+    completed_at: null,
+  },
+];
+
 export const PuzzlesPage: React.FC = () => {
   const { token, ensureSession } = useAuthStore();
+  const isOnline = usePwaStore((s) => s.isOnline);
+  const [offlineMode, setOfflineMode] = useState(false);
 
   const [puzzles, setPuzzles] = useState<PuzzleDTO[]>([]);
   const [stats, setStats] = useState<PuzzleStatsDTO>({
@@ -60,11 +95,28 @@ export const PuzzlesPage: React.FC = () => {
         category: cat === 'all' ? undefined : cat,
         token,
       });
+      setOfflineMode(false);
       setPuzzles(res.puzzles);
       setStats(res.stats);
+      if (diff === 'all' && cat === 'all' && res.puzzles.length > 0) {
+        void cachePuzzlesCatalog(res.puzzles, res.daily_slug);
+      }
       if (!activePuzzle && res.puzzles.length > 0) {
         const daily = res.puzzles.find((p) => p.slug === res.daily_slug) ?? res.puzzles[0];
         selectPuzzle(daily);
+      }
+    } catch {
+      setOfflineMode(true);
+      const cached = await loadCachedPuzzlesCatalog();
+      const progress = await loadOfflinePuzzleProgress();
+      const source = cached?.puzzles.length ? cached.puzzles : OFFLINE_FALLBACK_PUZZLES;
+      const filtered = source
+        .filter((p) => (diff === 'all' || p.difficulty === diff) && (cat === 'all' || p.category === cat))
+        .map((p) => ({ ...p, solved: p.solved || progress.solvedSlugs.includes(p.slug) }));
+      setPuzzles(filtered);
+      setStats((s) => ({ ...s, solved_count: Math.max(s.solved_count, progress.solvedSlugs.length) }));
+      if (!activePuzzle && filtered.length > 0) {
+        selectPuzzle(filtered[0]);
       }
     } finally {
       setLoading(false);
@@ -92,6 +144,32 @@ export const PuzzlesPage: React.FC = () => {
     setSubmitting(true);
     setPendingWall(null);
     try {
+      if (offlineMode || !isOnline) {
+        const check = validateMove(boardState, action);
+        if (!check.valid) {
+          setErrorNonce((n) => n + 1);
+          setFeedback({ type: 'error', text: check.reason || 'Illegal move.' });
+          return;
+        }
+        const next = applyMove(boardState, action);
+        setBoardState(next);
+        if (next.status === 'finished' || stepIndex + 1 >= activePuzzle.total_steps) {
+          setSolvedNow(true);
+          await saveOfflinePuzzleSolved(activePuzzle.slug);
+          setPuzzles((prev) =>
+            prev.map((item) => (item.slug === activePuzzle.slug ? { ...item, solved: true } : item))
+          );
+          setFeedback({
+            type: 'success',
+            text: activePuzzle.explanation || 'Solved offline using local PathClash engine!',
+          });
+        } else {
+          setStepIndex((s) => s + 1);
+          setFeedback({ type: 'info', text: 'Move validated offline. Continue to the next step.' });
+        }
+        return;
+      }
+
       const activeToken = token ?? (await ensureSession());
       if (!activeToken) {
         setFeedback({ type: 'error', text: 'Unable to start a session to verify this puzzle.' });
@@ -153,6 +231,15 @@ export const PuzzlesPage: React.FC = () => {
 
   return (
     <div className="mx-auto w-full max-w-7xl px-4 py-5 pb-24 lg:py-7 lg:pb-8">
+      {(offlineMode || !isOnline) && (
+        <div
+          data-testid="puzzles-offline-banner"
+          className="mb-4 flex items-center gap-2.5 rounded-2xl border border-amber-500/40 bg-amber-500/15 px-4 py-3 text-xs font-semibold text-amber-200"
+        >
+          <WifiOff className="h-4 w-4 shrink-0 text-amber-400" />
+          Offline Mode — Playing cached tactical puzzles verified by the local engine.
+        </div>
+      )}
       {/* Header & Streak Stats */}
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
         <div>

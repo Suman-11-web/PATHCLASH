@@ -19,13 +19,14 @@ export default defineConfig({
   },
   webServer: [
     {
-      command: '../backend/.venv/bin/python ../backend/manage.py runserver 8000 --noreload',
-      url: 'http://localhost:8000/api/health/',
-      reuseExistingServer: true,
+      command:
+        'rm -f /tmp/pathclash_e2e.sqlite3 && PATHCLASH_SQLITE_PATH=/tmp/pathclash_e2e.sqlite3 ../backend/.venv/bin/python ../backend/manage.py migrate --noinput && PATHCLASH_SQLITE_PATH=/tmp/pathclash_e2e.sqlite3 ../backend/.venv/bin/python ../backend/manage.py runserver 8009 --noreload',
+      url: 'http://localhost:8009/api/health/',
+      reuseExistingServer: false,
       timeout: 30_000,
     },
     {
-      command: 'npx vite --port 5179 --strictPort',
+      command: 'VITE_API_BASE_URL=http://localhost:8009/api npx vite --port 5179 --strictPort',
       url: 'http://localhost:5179',
       reuseExistingServer: false,
       timeout: 30_000,

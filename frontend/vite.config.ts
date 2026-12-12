@@ -12,8 +12,20 @@ export default defineConfig({
     },
   },
   server: {
+    host: true,
     fs: {
       allow: ['..'],
+    },
+  },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'vendor-react': ['react', 'react-dom'],
+          'vendor-motion': ['framer-motion'],
+          'vendor-icons': ['lucide-react'],
+        },
+      },
     },
   },
   worker: {

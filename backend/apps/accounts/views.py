@@ -4,6 +4,7 @@ import re
 import secrets
 from datetime import timedelta
 
+from django.conf import settings
 from django.contrib.auth import authenticate, get_user_model
 from django.db import transaction
 from django.db.models import Count, Q, Sum
@@ -15,17 +16,27 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .achievements import ensure_achievement_catalog
-from .models import Achievement, PlayerAchievement, PlayerProfile, RatingHistory, get_rating_division
+from .models import (
+    Achievement,
+    PasswordResetToken,
+    PlayerAchievement,
+    PlayerBlock,
+    PlayerProfile,
+    PlayerReport,
+    RatingHistory,
+    Season,
+    get_rating_division,
+)
 
 User = get_user_model()
 USERNAME_RE = re.compile(r"^[a-zA-Z0-9_]{3,24}$")
 AVATAR_COLORS = ("#8B5CF6", "#22D3EE", "#22C55E", "#F59E0B", "#EC4899", "#60A5FA")
 
 
-def serialize_profile(profile: PlayerProfile) -> dict:
+def serialize_profile(profile: PlayerProfile, *, include_private: bool = False) -> dict:
     total = profile.wins + profile.losses + profile.draws
     win_rate = round((profile.wins / total) * 100, 1) if total > 0 else 0.0
-    return {
+    data = {
         "id": profile.user_id,
         "username": profile.user.username,
         "display_name": profile.display_name,
@@ -40,6 +51,17 @@ def serialize_profile(profile: PlayerProfile) -> dict:
         "total_matches": total,
         "win_rate": win_rate,
     }
+    if include_private:
+        data["is_staff"] = bool(profile.user.is_staff)
+        data["is_superuser"] = bool(profile.user.is_superuser)
+        data["is_suspended"] = bool(profile.is_suspended)
+        data["privacy"] = {
+            "profile_public": profile.profile_public,
+            "allow_friend_requests": profile.allow_friend_requests,
+            "show_online_status": profile.show_online_status,
+            "default_public_replays": profile.default_public_replays,
+        }
+    return data
 
 
 def get_or_create_profile(user) -> PlayerProfile:
@@ -58,6 +80,15 @@ class RegisterView(APIView):
     throttle_scope = "auth"
 
     def post(self, request):
+        from apps.adminpanel.models import SystemConfig
+
+        cfg = SystemConfig.get_solo()
+        if not cfg.allow_registrations:
+            return Response(
+                {"error": "New registrations are temporarily paused by administration."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         username = str(request.data.get("username", "")).strip()
         password = str(request.data.get("password", ""))
         display_name = str(request.data.get("display_name", username)).strip() or username
@@ -89,7 +120,7 @@ class RegisterView(APIView):
             token, _ = Token.objects.get_or_create(user=user)
 
         return Response(
-            {"token": token.key, "profile": serialize_profile(profile)},
+            {"token": token.key, "profile": serialize_profile(profile, include_private=True)},
             status=status.HTTP_201_CREATED,
         )
 
@@ -109,15 +140,30 @@ class LoginView(APIView):
             )
 
         profile = get_or_create_profile(user)
+        if profile.is_suspended and not user.is_superuser:
+            return Response(
+                {"error": f"Account suspended: {profile.suspension_reason or 'Contact moderation.'}"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         profile.touch_online()
         token, _ = Token.objects.get_or_create(user=user)
-        return Response({"token": token.key, "profile": serialize_profile(profile)})
+        return Response({"token": token.key, "profile": serialize_profile(profile, include_private=True)})
 
 
 class GuestSessionView(APIView):
     throttle_scope = "auth"
 
     def post(self, request):
+        from apps.adminpanel.models import SystemConfig
+
+        cfg = SystemConfig.get_solo()
+        if not cfg.allow_guest_accounts:
+            return Response(
+                {"error": "Guest sessions are temporarily disabled. Please sign in with a registered account."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         requested_name = str(request.data.get("display_name", "")).strip()[:24]
         suffix = secrets.token_hex(3).upper()
         username = f"guest_{suffix.lower()}"
@@ -137,7 +183,7 @@ class GuestSessionView(APIView):
             token = Token.objects.create(user=user)
 
         return Response(
-            {"token": token.key, "profile": serialize_profile(profile)},
+            {"token": token.key, "profile": serialize_profile(profile, include_private=True)},
             status=status.HTTP_201_CREATED,
         )
 
@@ -156,8 +202,305 @@ class MeView(APIView):
 
     def get(self, request):
         profile = get_or_create_profile(request.user)
+        if profile.is_suspended and not request.user.is_superuser:
+            return Response(
+                {"error": "Account suspended."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         profile.touch_online()
-        return Response({"profile": serialize_profile(profile)})
+        return Response({"profile": serialize_profile(profile, include_private=True)})
+
+    def patch(self, request):
+        profile = get_or_create_profile(request.user)
+        if profile.is_suspended and not request.user.is_superuser:
+            return Response(
+                {"error": "Account suspended."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        updated_fields: list[str] = []
+        if "display_name" in request.data:
+            new_name = str(request.data.get("display_name", "")).strip()
+            if len(new_name) < 2 or len(new_name) > 24:
+                return Response(
+                    {"error": "Display name must be between 2 and 24 characters."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            profile.display_name = new_name
+            updated_fields.append("display_name")
+        if "avatar_color" in request.data:
+            color = str(request.data.get("avatar_color", "")).strip()
+            if re.match(r"^#[0-9a-fA-F]{6}$", color):
+                profile.avatar_color = color
+                updated_fields.append("avatar_color")
+        if updated_fields:
+            profile.save(update_fields=updated_fields)
+        profile.touch_online()
+        return Response({"profile": serialize_profile(profile, include_private=True)})
+
+
+class ChangePasswordView(APIView):
+    permission_classes = [IsAuthenticated]
+    throttle_scope = "auth"
+
+    def post(self, request):
+        profile = get_or_create_profile(request.user)
+        if profile.is_guest:
+            return Response(
+                {"error": "Guest sessions cannot change passwords. Create a registered account instead."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        current_password = str(request.data.get("current_password", ""))
+        new_password = str(request.data.get("new_password", ""))
+
+        if not request.user.check_password(current_password):
+            return Response({"error": "Current password is incorrect."}, status=status.HTTP_400_BAD_REQUEST)
+        if len(new_password) < 8:
+            return Response(
+                {"error": "New password must be at least 8 characters long."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        with transaction.atomic():
+            request.user.set_password(new_password)
+            request.user.save(update_fields=["password"])
+            # Rotate auth token so stolen old tokens are invalidated
+            Token.objects.filter(user=request.user).delete()
+            new_token = Token.objects.create(user=request.user)
+
+        return Response({"status": "password_updated", "token": new_token.key})
+
+
+class PasswordResetRequestView(APIView):
+    """Issues a short-lived password reset token without leaking account existence."""
+
+    throttle_scope = "auth"
+
+    def post(self, request):
+        username = str(request.data.get("username", "")).strip()
+        user = User.objects.filter(username__iexact=username).first()
+        debug_token = None
+        if user:
+            prof = get_or_create_profile(user)
+            if not prof.is_guest:
+                tok = PasswordResetToken.issue_for(user)
+                if settings.DEBUG:
+                    debug_token = tok.token
+
+        payload = {
+            "status": "requested",
+            "message": "If a matching registered account exists, a password reset token has been generated.",
+        }
+        if settings.DEBUG and debug_token:
+            payload["debug_reset_token"] = debug_token
+        return Response(payload)
+
+
+class PasswordResetConfirmView(APIView):
+    throttle_scope = "auth"
+
+    def post(self, request):
+        token_str = str(request.data.get("token", "")).strip()
+        new_password = str(request.data.get("new_password", ""))
+
+        if len(new_password) < 8:
+            return Response(
+                {"error": "New password must be at least 8 characters long."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        reset_obj = PasswordResetToken.objects.select_related("user").filter(token=token_str).first()
+        if not reset_obj or not reset_obj.is_valid():
+            return Response(
+                {"error": "Invalid or expired password reset token."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        with transaction.atomic():
+            user = reset_obj.user
+            user.set_password(new_password)
+            user.save(update_fields=["password"])
+            reset_obj.used = True
+            reset_obj.save(update_fields=["used"])
+            Token.objects.filter(user=user).delete()
+
+        return Response({"status": "password_reset_complete"})
+
+
+class DeleteAccountView(APIView):
+    """Self-service account deletion with password confirmation (or explicit confirm for guests)."""
+
+    permission_classes = [IsAuthenticated]
+    throttle_scope = "auth"
+
+    def delete(self, request):
+        user = request.user
+        profile = get_or_create_profile(user)
+        if user.is_superuser:
+            return Response(
+                {"error": "Superuser accounts cannot be self-deleted via the API."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        if profile.is_guest:
+            if not bool(request.data.get("confirm", False)):
+                return Response(
+                    {"error": "Pass confirm=true to delete this guest session."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        else:
+            password = str(request.data.get("password", ""))
+            if not user.check_password(password):
+                return Response(
+                    {"error": "Incorrect password. Account deletion cancelled."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+        with transaction.atomic():
+            Token.objects.filter(user=user).delete()
+            user.delete()
+
+        return Response({"status": "account_deleted"})
+
+
+class PrivacySettingsView(APIView):
+    permission_classes = [IsAuthenticated]
+    throttle_scope = "auth"
+
+    def get(self, request):
+        p = get_or_create_profile(request.user)
+        return Response(
+            {
+                "privacy": {
+                    "profile_public": p.profile_public,
+                    "allow_friend_requests": p.allow_friend_requests,
+                    "show_online_status": p.show_online_status,
+                    "default_public_replays": p.default_public_replays,
+                }
+            }
+        )
+
+    def patch(self, request):
+        p = get_or_create_profile(request.user)
+        for field in (
+            "profile_public",
+            "allow_friend_requests",
+            "show_online_status",
+            "default_public_replays",
+        ):
+            if field in request.data:
+                setattr(p, field, bool(request.data[field]))
+        p.save(
+            update_fields=[
+                "profile_public",
+                "allow_friend_requests",
+                "show_online_status",
+                "default_public_replays",
+            ]
+        )
+        return self.get(request)
+
+
+class PlayerBlockView(APIView):
+    permission_classes = [IsAuthenticated]
+    throttle_scope = "reports"
+
+    def get(self, request):
+        blocks = PlayerBlock.objects.filter(blocker=request.user).select_related("blocked")
+        return Response(
+            {
+                "blocked_players": [
+                    {
+                        "username": b.blocked.username,
+                        "display_name": get_or_create_profile(b.blocked).display_name,
+                        "created_at": b.created_at.isoformat(),
+                    }
+                    for b in blocks
+                ]
+            }
+        )
+
+    def post(self, request):
+        target_username = str(request.data.get("username", "")).strip()
+        target = User.objects.filter(username__iexact=target_username).first()
+        if not target:
+            return Response({"error": "Player not found."}, status=status.HTTP_404_NOT_FOUND)
+        if target.id == request.user.id:
+            return Response({"error": "You cannot block yourself."}, status=status.HTTP_400_BAD_REQUEST)
+        PlayerBlock.objects.get_or_create(blocker=request.user, blocked=target)
+        return Response({"blocked": target.username}, status=status.HTTP_201_CREATED)
+
+    def delete(self, request, username: str = ""):
+        target_username = username or str(request.data.get("username", "")).strip()
+        deleted, _ = PlayerBlock.objects.filter(
+            blocker=request.user, blocked__username__iexact=target_username
+        ).delete()
+        if not deleted:
+            return Response({"error": "Block entry not found."}, status=status.HTTP_404_NOT_FOUND)
+        return Response({"unblocked": target_username})
+
+
+class PlayerReportCreateView(APIView):
+    permission_classes = [IsAuthenticated]
+    throttle_scope = "reports"
+
+    def post(self, request):
+        reported_username = str(request.data.get("username", "")).strip()
+        category = str(request.data.get("category", "other")).strip().lower()
+        details = str(request.data.get("details", "")).strip()[:1000]
+        match_id = request.data.get("match_id") or None
+
+        target = User.objects.filter(username__iexact=reported_username).first()
+        if not target:
+            return Response({"error": "Reported player not found."}, status=status.HTTP_404_NOT_FOUND)
+        if target.id == request.user.id:
+            return Response({"error": "You cannot report yourself."}, status=status.HTTP_400_BAD_REQUEST)
+        valid_cats = {"cheating", "stalling", "harassment", "inappropriate_name", "other"}
+        if category not in valid_cats:
+            category = "other"
+
+        report = PlayerReport.objects.create(
+            reporter=request.user,
+            reported_player=target,
+            match_id=match_id,
+            category=category,
+            details=details,
+        )
+        return Response({"report_id": report.id, "status": report.status}, status=status.HTTP_201_CREATED)
+
+
+class PublicStatusView(APIView):
+    """Non-sensitive global status: maintenance banner, active announcements, active season & enabled themes."""
+
+    throttle_scope = "poll"
+
+    def get(self, request):
+        from apps.adminpanel.models import Announcement, DEFAULT_THEMES, SystemConfig
+
+        cfg = SystemConfig.get_solo()
+        announcements = [
+            {
+                "id": a.id,
+                "title": a.title,
+                "body": a.body,
+                "severity": a.severity,
+                "created_at": a.created_at.isoformat(),
+            }
+            for a in Announcement.objects.filter(is_active=True)[:5]
+        ]
+        active_season = Season.objects.filter(is_active=True).first()
+        return Response(
+            {
+                "maintenance_mode": cfg.maintenance_mode,
+                "maintenance_message": cfg.maintenance_message if cfg.maintenance_mode else "",
+                "announcements": announcements,
+                "active_season": (
+                    {"code": active_season.code, "name": active_season.name}
+                    if active_season
+                    else None
+                ),
+                "enabled_themes": cfg.enabled_themes_json or DEFAULT_THEMES,
+            }
+        )
 
 
 class PlayerPublicProfileView(APIView):
@@ -177,10 +520,39 @@ class PlayerPublicProfileView(APIView):
         if not profile:
             return Response({"error": "Player not found."}, status=status.HTTP_404_NOT_FOUND)
 
+        viewer_id = request.user.id if request.user.is_authenticated else None
+        is_owner = viewer_id == profile.user_id
+        is_admin = bool(request.user.is_authenticated and (request.user.is_staff or request.user.is_superuser))
+
+        if not profile.profile_public and not is_owner and not is_admin:
+            return Response(
+                {
+                    "profile": {
+                        "id": profile.user_id,
+                        "username": profile.user.username,
+                        "display_name": profile.display_name,
+                        "avatar_color": profile.avatar_color,
+                        "is_guest": profile.is_guest,
+                        "elo_rating": profile.elo_rating,
+                        "peak_rating": profile.peak_rating,
+                        "division": get_rating_division(profile.elo_rating),
+                        "wins": 0,
+                        "losses": 0,
+                        "draws": 0,
+                    },
+                    "is_private": True,
+                    "member_since": profile.created_at.isoformat(),
+                    "rating_history": [],
+                    "mode_stats": {},
+                    "achievements": [],
+                    "puzzle_stats": {"puzzle_rating": 1200, "solved_count": 0, "daily_streak": 0, "best_streak": 0},
+                    "recent_matches": [],
+                }
+            )
+
         ensure_achievement_catalog()
         user = profile.user
 
-        # Rating history chronological for SVG chart
         history_rows = list(
             RatingHistory.objects.filter(player=profile).order_by("created_at")[:50]
         )
@@ -195,9 +567,9 @@ class PlayerPublicProfileView(APIView):
             for r in history_rows
         ]
 
-        # Mode performance breakdown across finished matches
         all_finished = GameMatch.objects.filter(
-            Q(player1=user) | Q(player2=user), status="finished"
+            Q(player1=user) | Q(player2=user) | Q(player3=user) | Q(player4=user),
+            status="finished",
         )
         mode_stats = {}
         for mode in ("ranked", "quick", "friend"):
@@ -214,15 +586,16 @@ class PlayerPublicProfileView(APIView):
                 "win_rate": round((wins / total) * 100, 1) if total > 0 else 0.0,
             }
 
-        # Filterable match history
         mode_filter = request.query_params.get("mode", "").strip().lower()
         result_filter = request.query_params.get("result", "").strip().lower()
         matches_qs = (
-            GameMatch.objects.filter(Q(player1=user) | Q(player2=user))
-            .select_related("player1", "player2")
+            GameMatch.objects.filter(
+                Q(player1=user) | Q(player2=user) | Q(player3=user) | Q(player4=user)
+            )
+            .select_related("player1", "player2", "player3", "player4")
             .order_by("-created_at")
         )
-        if mode_filter in ("ranked", "quick", "friend"):
+        if mode_filter in ("ranked", "quick", "friend", "four_player", "tournament"):
             matches_qs = matches_qs.filter(mode=mode_filter)
         if result_filter == "win":
             matches_qs = matches_qs.filter(status="finished", winner=user)
@@ -231,14 +604,16 @@ class PlayerPublicProfileView(APIView):
         elif result_filter == "draw":
             matches_qs = matches_qs.filter(status="finished", winner__isnull=True)
 
-        viewer_id = request.user.id if request.user.is_authenticated else None
         recent_matches = []
         for m in matches_qs[:25]:
-            can_view_replay = m.is_public_replay or viewer_id in (m.player1_id, m.player2_id)
+            participant_ids = {p_id for p_id in (m.player1_id, m.player2_id, m.player3_id, m.player4_id) if p_id}
+            can_view_replay = m.is_public_replay or viewer_id in participant_ids or is_admin
+            seat_users = [p for p in (m.player1, m.player2, m.player3, m.player4) if p]
             recent_matches.append(
                 {
                     "id": str(m.id),
                     "mode": m.mode,
+                    "player_count": m.player_count,
                     "status": m.status,
                     "board_size": m.board_size,
                     "ply": m.state_json.get("ply", 0),
@@ -246,15 +621,11 @@ class PlayerPublicProfileView(APIView):
                     "winner_id": m.winner_id,
                     "is_public_replay": m.is_public_replay,
                     "can_view_replay": can_view_replay,
-                    "players": [
-                        serialize_profile(get_or_create_profile(m.player1)),
-                        serialize_profile(get_or_create_profile(m.player2)),
-                    ],
+                    "players": [serialize_profile(get_or_create_profile(u)) for u in seat_users],
                     "created_at": m.created_at.isoformat(),
                 }
             )
 
-        # Achievements
         unlocked_map = {
             pa.achievement_id: pa.unlocked_at.isoformat()
             for pa in PlayerAchievement.objects.filter(player=profile)
@@ -272,7 +643,6 @@ class PlayerPublicProfileView(APIView):
             for a in Achievement.objects.all().order_by("id")
         ]
 
-        # Puzzle stats
         pstats = PlayerPuzzleStats.objects.filter(user=user).first()
         puzzle_stats = {
             "puzzle_rating": pstats.puzzle_rating if pstats else 1200,
@@ -283,7 +653,8 @@ class PlayerPublicProfileView(APIView):
 
         return Response(
             {
-                "profile": serialize_profile(profile),
+                "profile": serialize_profile(profile, include_private=is_owner),
+                "is_private": False,
                 "member_since": profile.created_at.isoformat(),
                 "rating_history": rating_history,
                 "mode_stats": mode_stats,
@@ -295,7 +666,7 @@ class PlayerPublicProfileView(APIView):
 
 
 class LeaderboardView(APIView):
-    """Real database-driven global, weekly, and monthly rankings with search & divisions."""
+    """Real database-driven global, seasonal, weekly, and monthly rankings with search & divisions."""
 
     throttle_scope = "poll"
 
@@ -303,13 +674,22 @@ class LeaderboardView(APIView):
         period = request.query_params.get("period", "global").strip().lower()
         query = request.query_params.get("q", "").strip()
 
-        qs = PlayerProfile.objects.filter(is_guest=False).select_related("user")
+        qs = PlayerProfile.objects.filter(is_guest=False, is_suspended=False).select_related("user")
         if query:
             qs = qs.filter(Q(user__username__icontains=query) | Q(display_name__icontains=query))
 
-        if period in ("weekly", "monthly"):
-            days = 7 if period == "weekly" else 30
-            cutoff = timezone.now() - timedelta(days=days)
+        active_season = Season.objects.filter(is_active=True).first()
+        season_info = (
+            {"code": active_season.code, "name": active_season.name} if active_season else None
+        )
+
+        if period in ("weekly", "monthly", "seasonal"):
+            if period == "seasonal" and active_season:
+                cutoff = active_season.starts_at
+            else:
+                days = 7 if period == "weekly" else 30
+                cutoff = timezone.now() - timedelta(days=days)
+
             qs = (
                 qs.annotate(
                     period_delta=Sum(
@@ -339,9 +719,17 @@ class LeaderboardView(APIView):
                 row["rank"] = idx
                 players.append(row)
 
-        return Response({"period": period, "players": players})
+        return Response({"period": period, "season": season_info, "players": players})
 
 
 def count_online_players() -> int:
-    cutoff = timezone.now() - timedelta(seconds=90)
-    return PlayerProfile.objects.filter(last_seen__gte=cutoff).count()
+    window_sec = getattr(settings, "PATHCLASH_PRESENCE_WINDOW_SEC", 90)
+    cutoff = timezone.now() - timedelta(seconds=window_sec)
+    return (
+        PlayerProfile.objects.filter(
+            last_seen__gte=cutoff, is_suspended=False, show_online_status=True
+        )
+        .values("user_id")
+        .distinct()
+        .count()
+    )

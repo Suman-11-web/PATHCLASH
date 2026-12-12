@@ -59,13 +59,13 @@ export const RoomWaitingPage: React.FC<RoomWaitingPageProps> = ({
           <div>
             <span className="inline-flex items-center gap-1.5 rounded-full bg-[#8B5CF6]/15 px-2.5 py-1 text-[11px] font-semibold text-[#A78BFA]">
               <Shield className="h-3.5 w-3.5" />
-              {room.mode === 'ranked' ? 'Ranked Room' : 'Private Friend Room'}
+              {room.player_count === 4 ? '4-Player Arena Room' : room.mode === 'ranked' ? 'Ranked Room' : 'Private Friend Room'}
             </span>
             <h1 className="mt-2 text-2xl font-extrabold text-[var(--pc-text)]">
-              Waiting for Opponent
+              {room.player_count === 4 ? 'Waiting for 4 Players' : 'Waiting for Opponent'}
             </h1>
             <p className="mt-1 text-xs text-[var(--pc-text-muted)]">
-              {room.board_size}×{room.board_size} board · {room.walls_per_player} walls ·{' '}
+              {room.player_count || 2}P · {room.board_size}×{room.board_size} board · {room.walls_per_player} walls ·{' '}
               {room.time_control_sec > 0
                 ? `${Math.floor(room.time_control_sec / 60)}+${room.increment_sec} clock`
                 : 'Untimed'}
@@ -114,11 +114,13 @@ export const RoomWaitingPage: React.FC<RoomWaitingPageProps> = ({
         {/* Participants */}
         <div className="mt-6 space-y-2.5">
           <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[var(--pc-text-muted)]">
-            <Users className="h-3.5 w-3.5" /> Players ({room.participants.length}/2)
+            <Users className="h-3.5 w-3.5" /> Players ({room.participants.length}/{room.player_count || 2})
           </div>
 
-          {[0, 1].map((seat) => {
+          {Array.from({ length: room.player_count || 2 }, (_, seat) => seat).map((seat) => {
             const p = room.participants.find((part) => part.seat === seat);
+            const seatColors = ['#8B5CF6', '#22D3EE', '#F59E0B', '#F43F5E'];
+            const seatEdges = ['South', 'North', 'West', 'East'];
             return (
               <div
                 key={seat}
@@ -129,7 +131,7 @@ export const RoomWaitingPage: React.FC<RoomWaitingPageProps> = ({
                     <div className="flex items-center gap-3">
                       <span
                         className="h-8 w-8 rounded-full border-2 border-white/75"
-                        style={{ backgroundColor: seat === 0 ? '#8B5CF6' : '#22D3EE' }}
+                        style={{ backgroundColor: seatColors[seat] ?? '#8B5CF6' }}
                       />
                       <div>
                         <div className="text-sm font-bold text-[var(--pc-text)]">
@@ -139,7 +141,7 @@ export const RoomWaitingPage: React.FC<RoomWaitingPageProps> = ({
                           )}
                         </div>
                         <div className="font-mono-num text-[11px] text-[var(--pc-text-muted)]">
-                          Elo {p.profile.elo_rating} · Seat {seat + 1}
+                          Elo {p.profile.elo_rating} · Seat {seat + 1}{room.player_count === 4 ? ` (${seatEdges[seat]})` : ''}
                         </div>
                       </div>
                     </div>
@@ -157,7 +159,7 @@ export const RoomWaitingPage: React.FC<RoomWaitingPageProps> = ({
                 ) : (
                   <div className="flex items-center gap-3 text-xs text-[var(--pc-text-muted)]">
                     <Loader2 className="h-4 w-4 animate-spin text-[#22D3EE]" />
-                    Waiting for friend to join with code <strong className="font-mono-num text-[var(--pc-text)]">{room.code}</strong>…
+                    Seat {seat + 1}: waiting for player with code <strong className="font-mono-num text-[var(--pc-text)]">{room.code}</strong>…
                   </div>
                 )}
               </div>

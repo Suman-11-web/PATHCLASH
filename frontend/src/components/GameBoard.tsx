@@ -1,10 +1,26 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   findShortestPath,
   getLegalPawnMoves,
   validateWallPlacement,
 } from '../game-engine';
+import {
+  BOARD_CELL,
+  BOARD_GAP,
+  BOARD_PAD,
+  BOARD_STEP,
+  clientToSvgPoint,
+  getBoardViewSize,
+  hitTestBoardPoint,
+  snapSvgPointToWall,
+  svgPointToCell,
+  toVisualCol,
+  toVisualRow,
+  toVisualWallCol,
+  toVisualWallRow,
+  type WallAnchor,
+} from '../game-engine/boardGeometry';
 import type { GameState, MoveAction, Position, WallOrientation } from '../game-engine/types';
 import { BOARD_THEMES } from '../themes/boardThemes';
 import {
@@ -15,12 +31,20 @@ import {
 } from '../stores/useSettingsStore';
 import type { InputMode } from '../stores/useGameStore';
 
+export interface ExternalWallDragState {
+  active: boolean;
+  clientX: number;
+  clientY: number;
+  orientation: WallOrientation | null;
+  pointerType: string;
+}
+
 interface GameBoardProps {
   game: GameState;
   inputMode: InputMode;
-  pendingWall: { row: number; col: number; orientation: WallOrientation } | null;
+  pendingWall: WallAnchor | null;
   onMove: (action: MoveAction) => void;
-  onSelectPendingWall: (wall: { row: number; col: number; orientation: WallOrientation } | null) => void;
+  onSelectPendingWall: (wall: WallAnchor | null) => void;
   onSetInputMode?: (mode: InputMode) => void;
   onUndo?: () => void;
   disabled?: boolean;
@@ -28,16 +52,33 @@ interface GameBoardProps {
   errorNonce?: number;
   highlightShortestPath?: boolean;
   previewOverride?: Partial<BoardVisualConfig>;
+  /** Optional external barricade drag initiated from PlayerCard wall inventory */
+  externalWallDrag?: ExternalWallDragState | null;
+  /** Called with snapped wall when an external barricade drag releases over the board */
+  onExternalWallDrop?: (wall: WallAnchor | null, isTouch: boolean) => void;
+  /** Controls which ply was last animated so repeated polls never replay animations */
+  animatePly?: number;
+  /** Optional max-width CSS class override for responsive desktop/mobile scaling */
+  className?: string;
 }
-
-const CELL = 52;
-const GAP = 12;
-const STEP = CELL + GAP;
-const PAD = 26;
 
 const EXTRA_4P_COLORS = ['#F59E0B', '#EC4899'];
 
-function renderPawnGlyph(shape: PawnShapeId, fill: string, stroke: string) {
+function triggerHaptic(pattern: number | number[], enabled: boolean) {
+  if (!enabled || typeof navigator === 'undefined') return;
+  try {
+    if (typeof navigator.vibrate === 'function') {
+      navigator.vibrate(pattern);
+    }
+  } catch {
+    // ignore unsupported environments
+  }
+}
+
+function renderPawnGlyph(shape: PawnShapeId, fill: string, stroke: string, lifted = false) {
+  const shadow = lifted
+    ? 'drop-shadow(0 10px 14px rgba(0,0,0,0.6))'
+    : 'drop-shadow(0 4px 8px rgba(0,0,0,0.45))';
   switch (shape) {
     case 'diamond':
       return (
@@ -47,7 +88,7 @@ function renderPawnGlyph(shape: PawnShapeId, fill: string, stroke: string) {
             fill={fill}
             stroke={stroke}
             strokeWidth={2.5}
-            style={{ filter: 'drop-shadow(0 4px 8px rgba(0,0,0,0.45))' }}
+            style={{ filter: shadow }}
           />
           <polygon points="0,-10 7,0 0,10 -7,0" fill="#FFFFFF" opacity={0.22} />
         </>
@@ -60,7 +101,7 @@ function renderPawnGlyph(shape: PawnShapeId, fill: string, stroke: string) {
             fill={fill}
             stroke={stroke}
             strokeWidth={2.5}
-            style={{ filter: 'drop-shadow(0 4px 8px rgba(0,0,0,0.45))' }}
+            style={{ filter: shadow }}
           />
           <circle cx={0} cy={0} r={5} fill="#FFFFFF" opacity={0.28} />
         </>
@@ -75,7 +116,7 @@ function renderPawnGlyph(shape: PawnShapeId, fill: string, stroke: string) {
             fill={fill}
             stroke={stroke}
             strokeWidth={2.5}
-            style={{ filter: 'drop-shadow(0 4px 8px rgba(0,0,0,0.45))' }}
+            style={{ filter: shadow }}
           />
           <path
             d="M-8,6 L-9,-4 L-3,1 L0,-7 L3,1 L9,-4 L8,6 Z"
@@ -95,12 +136,22 @@ function renderPawnGlyph(shape: PawnShapeId, fill: string, stroke: string) {
             fill={fill}
             stroke={stroke}
             strokeWidth={2.5}
-            style={{ filter: 'drop-shadow(0 4px 8px rgba(0,0,0,0.45))' }}
+            style={{ filter: shadow }}
           />
           <circle cx={-4.5} cy={-4.5} r={4} fill="#FFFFFF" opacity={0.35} />
         </>
       );
   }
+}
+
+interface PawnDragState {
+  pointerId: number;
+  startClientX: number;
+  startClientY: number;
+  svgX: number;
+  svgY: number;
+  moved: boolean;
+  hoveredCell: Position | null;
 }
 
 export const GameBoard: React.FC<GameBoardProps> = ({
@@ -116,6 +167,9 @@ export const GameBoard: React.FC<GameBoardProps> = ({
   errorNonce = 0,
   highlightShortestPath = false,
   previewOverride,
+  externalWallDrag = null,
+  onExternalWallDrop,
+  className = 'max-w-[min(680px,calc(100vh-120px))]',
 }) => {
   const storeBoardTheme = useSettingsStore((s) => s.boardTheme);
   const storePawnShape = useSettingsStore((s) => s.pawnShape);
@@ -137,37 +191,109 @@ export const GameBoard: React.FC<GameBoardProps> = ({
 
   const theme = BOARD_THEMES[boardThemeId];
   const presetColors = PAWN_COLOR_PRESETS[pawnColorPreset].colors;
-  const playerColors = [
-    presetColors ? presetColors[0] : theme.p1Color,
-    presetColors ? presetColors[1] : theme.p2Color,
-    presetColors ? presetColors[2] : EXTRA_4P_COLORS[0],
-    presetColors ? presetColors[3] : EXTRA_4P_COLORS[1],
-  ];
+  const playerColors = useMemo(
+    () => [
+      presetColors ? presetColors[0] : theme.p1Color,
+      presetColors ? presetColors[1] : theme.p2Color,
+      presetColors ? presetColors[2] : EXTRA_4P_COLORS[0],
+      presetColors ? presetColors[3] : EXTRA_4P_COLORS[1],
+    ],
+    [presetColors, theme.p1Color, theme.p2Color]
+  );
 
-  const [hoveredWall, setHoveredWall] = useState<{
-    row: number;
-    col: number;
-    orientation: WallOrientation;
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const lastSubmitRef = useRef<{ ply: number; at: number }>({ ply: -1, at: 0 });
+  const prevExternalActiveRef = useRef(false);
+  const lastExternalWallRef = useRef<WallAnchor | null>(null);
+
+  const [hoveredWall, setHoveredWall] = useState<WallAnchor | null>(null);
+  const [hoveredCell, setHoveredCell] = useState<Position | null>(null);
+  const [pawnDrag, setPawnDrag] = useState<PawnDragState | null>(null);
+  const [touchWallDrag, setTouchWallDrag] = useState<{
+    pointerId: number;
+    wall: WallAnchor | null;
   } | null>(null);
   const [kbCursor, setKbCursor] = useState<Position | null>(null);
   const [shaking, setShaking] = useState(false);
 
+  const N = game.boardSize;
+  const isFourPlayer = game.players.length === 4;
+  const boardInner = N * BOARD_CELL + (N - 1) * BOARD_GAP;
+  const viewSize = getBoardViewSize(N);
+  const isInteractive = !disabled && game.status === 'playing';
+  const currentPlayer = game.players[game.currentPlayerIndex];
+  const currentPlayerWalls = currentPlayer?.wallsRemaining ?? 0;
+  const activePlayerColor = playerColors[game.currentPlayerIndex] ?? theme.p1Color;
+
+  // Clear ALL stale previews & transient drag state whenever turn, ply, mode, rotation, or status changes
+  useEffect(() => {
+    setHoveredWall(null);
+    setHoveredCell(null);
+    setPawnDrag(null);
+    setTouchWallDrag(null);
+  }, [game.ply, game.currentPlayerIndex, game.status, inputMode, rotated, disabled]);
+
   useEffect(() => {
     if (errorNonce > 0 && !noMotion) {
       setShaking(true);
+      triggerHaptic([18, 30, 18], !noMotion);
       const t = setTimeout(() => setShaking(false), 300);
       return () => clearTimeout(t);
     }
   }, [errorNonce, noMotion]);
 
-  const N = game.boardSize;
-  const isFourPlayer = game.players.length === 4;
-  const boardInner = N * CELL + (N - 1) * GAP;
-  const viewSize = boardInner + PAD * 2;
+  // Guarded move submit to prevent rapid double-click / double-tap duplicate submissions
+  const safeSubmitMove = useCallback(
+    (action: MoveAction) => {
+      if (!isInteractive) return;
+      const now = performance.now();
+      if (lastSubmitRef.current.ply === game.ply && now - lastSubmitRef.current.at < 350) {
+        return;
+      }
+      lastSubmitRef.current = { ply: game.ply, at: now };
+      setHoveredWall(null);
+      setPawnDrag(null);
+      setTouchWallDrag(null);
+      triggerHaptic(10, !noMotion);
+      onMove(action);
+    },
+    [isInteractive, game.ply, noMotion, onMove]
+  );
+
+  // Track external barricade drag from PlayerCard wall inventory
+  const externalSnappedWall = useMemo<WallAnchor | null>(() => {
+    if (!externalWallDrag?.active || !isInteractive || currentPlayerWalls <= 0 || !svgRef.current) {
+      return null;
+    }
+    const isTouch = externalWallDrag.pointerType === 'touch';
+    const svgPt = clientToSvgPoint(
+      svgRef.current,
+      externalWallDrag.clientX,
+      externalWallDrag.clientY,
+      N
+    );
+    // Float preview slightly above finger on touch so player sees exact wall placement
+    const adjustedY = isTouch ? svgPt.y - 34 : svgPt.y;
+    return snapSvgPointToWall(svgPt.x, adjustedY, N, rotated, externalWallDrag.orientation);
+  }, [externalWallDrag, isInteractive, currentPlayerWalls, N, rotated]);
+
+  useEffect(() => {
+    if (externalWallDrag?.active) {
+      lastExternalWallRef.current = externalSnappedWall;
+    }
+    if (prevExternalActiveRef.current && !externalWallDrag?.active) {
+      const dropped = lastExternalWallRef.current;
+      lastExternalWallRef.current = null;
+      if (dropped && onExternalWallDrop) {
+        onExternalWallDrop(dropped, externalWallDrag?.pointerType === 'touch');
+      }
+    }
+    prevExternalActiveRef.current = Boolean(externalWallDrag?.active);
+  }, [externalWallDrag, externalSnappedWall, onExternalWallDrop]);
 
   const legalPawnMoves = useMemo(
-    () => (disabled || game.status !== 'playing' ? [] : getLegalPawnMoves(game)),
-    [game, disabled]
+    () => (isInteractive ? getLegalPawnMoves(game) : []),
+    [game, isInteractive]
   );
 
   const legalPawnSet = useMemo(() => {
@@ -189,29 +315,67 @@ export const GameBoard: React.FC<GameBoardProps> = ({
       }));
   }, [highlightShortestPath, game.players, game.boardSize, game.walls, playerColors, theme.p1Color]);
 
-  const toVisualRow = (r: number) => (rotated ? N - 1 - r : r);
-  const toVisualCol = (c: number) => (rotated ? N - 1 - c : c);
-  const toVisualWallRow = (r: number) => (rotated ? N - 2 - r : r);
-  const toVisualWallCol = (c: number) => (rotated ? N - 2 - c : c);
+  const cellX = (c: number) => BOARD_PAD + toVisualCol(c, N, rotated) * BOARD_STEP;
+  const cellY = (r: number) => BOARD_PAD + toVisualRow(r, N, rotated) * BOARD_STEP;
 
-  const cellX = (c: number) => PAD + toVisualCol(c) * STEP;
-  const cellY = (r: number) => PAD + toVisualRow(r) * STEP;
+  const forcedOrientation: WallOrientation | null =
+    inputMode === 'wall_H' ? 'H' : inputMode === 'wall_V' ? 'V' : null;
 
+  // Priority: active drag > touch wall drag > pendingWall > hoveredWall
+  const activePreview: WallAnchor | null = isInteractive
+    ? externalSnappedWall ?? touchWallDrag?.wall ?? pendingWall ?? hoveredWall
+    : null;
+
+  const previewValidation = useMemo(() => {
+    if (!activePreview || !isInteractive || currentPlayerWalls <= 0) return null;
+    return validateWallPlacement(game, activePreview);
+  }, [activePreview, game, isInteractive, currentPlayerWalls]);
+
+  // Global keyboard shortcuts (H, V, R, Escape, U, Arrow keys)
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (disabled || game.status !== 'playing') return;
+    if (!isInteractive) return;
 
     if (e.key === 'h' || e.key === 'H') {
       e.preventDefault();
-      onSetInputMode?.(inputMode === 'wall_H' ? 'pawn' : 'wall_H');
+      if (currentPlayerWalls > 0) {
+        onSetInputMode?.(inputMode === 'wall_H' ? 'pawn' : 'wall_H');
+      }
       return;
     }
     if (e.key === 'v' || e.key === 'V') {
       e.preventDefault();
-      onSetInputMode?.(inputMode === 'wall_V' ? 'pawn' : 'wall_V');
+      if (currentPlayerWalls > 0) {
+        onSetInputMode?.(inputMode === 'wall_V' ? 'pawn' : 'wall_V');
+      }
+      return;
+    }
+    if (e.key === 'r' || e.key === 'R') {
+      e.preventDefault();
+      if (currentPlayerWalls > 0) {
+        if (pendingWall) {
+          onSelectPendingWall({
+            ...pendingWall,
+            orientation: pendingWall.orientation === 'H' ? 'V' : 'H',
+          });
+        }
+        if (inputMode === 'wall_H') onSetInputMode?.('wall_V');
+        else if (inputMode === 'wall_V') onSetInputMode?.('wall_H');
+        else if (hoveredWall) {
+          setHoveredWall({
+            ...hoveredWall,
+            orientation: hoveredWall.orientation === 'H' ? 'V' : 'H',
+          });
+        } else {
+          onSetInputMode?.('wall_H');
+        }
+      }
       return;
     }
     if (e.key === 'Escape') {
       e.preventDefault();
+      setHoveredWall(null);
+      setPawnDrag(null);
+      setTouchWallDrag(null);
       onSelectPendingWall(null);
       onSetInputMode?.('pawn');
       setKbCursor(null);
@@ -234,7 +398,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
       e.preventDefault();
       const [dr, dc] = dirMap[e.key];
       const maxIdx = inputMode === 'pawn' ? N - 1 : N - 2;
-      const base = kbCursor ?? game.players[game.currentPlayerIndex].position;
+      const base = kbCursor ?? currentPlayer.position;
       const nr = Math.max(0, Math.min(maxIdx, base.row + dr));
       const nc = Math.max(0, Math.min(maxIdx, base.col + dc));
       setKbCursor({ row: nr, col: nc });
@@ -248,21 +412,227 @@ export const GameBoard: React.FC<GameBoardProps> = ({
     if ((e.key === 'Enter' || e.key === ' ') && kbCursor) {
       e.preventDefault();
       if (inputMode === 'pawn') {
-        onMove({ type: 'pawn', to: kbCursor });
+        safeSubmitMove({ type: 'pawn', to: kbCursor });
       } else {
         const orientation: WallOrientation = inputMode === 'wall_H' ? 'H' : 'V';
-        onMove({ type: 'wall', wall: { row: kbCursor.row, col: kbCursor.col, orientation } });
+        safeSubmitMove({ type: 'wall', wall: { row: kbCursor.row, col: kbCursor.col, orientation } });
       }
     }
   };
 
-  const activePreview = pendingWall ?? hoveredWall;
-  const previewValidation = useMemo(() => {
-    if (!activePreview || disabled || game.status !== 'playing') return null;
-    return validateWallPlacement(game, activePreview);
-  }, [activePreview, game, disabled]);
+  // Unified SVG Pointer Handlers
+  const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!isInteractive || !svgRef.current) {
+      if (hoveredWall) setHoveredWall(null);
+      return;
+    }
 
-  const currentPlayerWalls = game.players[game.currentPlayerIndex]?.wallsRemaining ?? 0;
+    const svgPt = clientToSvgPoint(svgRef.current, e.clientX, e.clientY, N);
+
+    // 1. Active pawn drag
+    if (pawnDrag && e.pointerId === pawnDrag.pointerId) {
+      const dist = Math.hypot(e.clientX - pawnDrag.startClientX, e.clientY - pawnDrag.startClientY);
+      const cell = svgPointToCell(svgPt.x, svgPt.y, N, rotated);
+      setPawnDrag((prev) =>
+        prev
+          ? {
+              ...prev,
+              svgX: svgPt.x,
+              svgY: svgPt.y,
+              moved: prev.moved || dist > 7,
+              hoveredCell: cell,
+            }
+          : null
+      );
+      return;
+    }
+
+    // 2. Active touch wall drag (in wall_H / wall_V mode)
+    if (touchWallDrag && e.pointerId === touchWallDrag.pointerId) {
+      const adjustedY = e.pointerType === 'touch' ? svgPt.y - 34 : svgPt.y;
+      const snapped = snapSvgPointToWall(svgPt.x, adjustedY, N, rotated, forcedOrientation);
+      setTouchWallDrag({ pointerId: e.pointerId, wall: snapped });
+      return;
+    }
+
+    // 3. Desktop hover hit-testing (mouse/pen only)
+    if (e.pointerType === 'touch') return;
+
+    const hit = hitTestBoardPoint(svgPt.x, svgPt.y, N, rotated, {
+      forcedOrientation,
+      isTouch: false,
+    });
+
+    if (hit.kind === 'wall' && currentPlayerWalls > 0) {
+      setHoveredCell(null);
+      setHoveredWall((prev) =>
+        prev &&
+        prev.row === hit.wall.row &&
+        prev.col === hit.wall.col &&
+        prev.orientation === hit.wall.orientation
+          ? prev
+          : hit.wall
+      );
+    } else if (hit.kind === 'cell') {
+      // STRICT: Never display barricade preview over ordinary cell centers
+      if (hoveredWall) setHoveredWall(null);
+      setHoveredCell({ row: hit.row, col: hit.col });
+    } else {
+      if (hoveredWall) setHoveredWall(null);
+      if (hoveredCell) setHoveredCell(null);
+    }
+  };
+
+  const handleSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!isInteractive || !svgRef.current) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+    const svgPt = clientToSvgPoint(svgRef.current, e.clientX, e.clientY, N);
+    const isTouch = e.pointerType === 'touch';
+
+    // Check if grabbing the active player's pawn for drag-and-drop
+    if (inputMode === 'pawn' && currentPlayer) {
+      const pawnCx = cellX(currentPlayer.position.col) + BOARD_CELL / 2;
+      const pawnCy = cellY(currentPlayer.position.row) + BOARD_CELL / 2;
+      const distToPawn = Math.hypot(svgPt.x - pawnCx, svgPt.y - pawnCy);
+      if (distToPawn <= (isTouch ? 28 : 24)) {
+        try {
+          svgRef.current.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore synthetic test events
+        }
+        setHoveredWall(null);
+        setPawnDrag({
+          pointerId: e.pointerId,
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          svgX: svgPt.x,
+          svgY: svgPt.y,
+          moved: false,
+          hoveredCell: currentPlayer.position,
+        });
+        return;
+      }
+    }
+
+    // In explicit wall mode on touch, allow smooth drag-to-position with floating preview
+    if (inputMode !== 'pawn' && currentPlayerWalls > 0 && isTouch) {
+      const adjustedY = svgPt.y - 34;
+      const snapped = snapSvgPointToWall(svgPt.x, adjustedY, N, rotated, forcedOrientation);
+      if (snapped) {
+        try {
+          svgRef.current.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+        setTouchWallDrag({ pointerId: e.pointerId, wall: snapped });
+      }
+    }
+  };
+
+  const handleSvgPointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!isInteractive || !svgRef.current) return;
+
+    // 1. Finish pawn drag
+    if (pawnDrag && e.pointerId === pawnDrag.pointerId) {
+      const wasMoved = pawnDrag.moved;
+      const dropTarget = pawnDrag.hoveredCell;
+      setPawnDrag(null);
+      try {
+        svgRef.current.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+
+      if (wasMoved && dropTarget) {
+        if (legalPawnSet.has(`${dropTarget.row},${dropTarget.col}`)) {
+          safeSubmitMove({ type: 'pawn', to: dropTarget });
+        } else {
+          // Invalid drop -> pawn smoothly springs back to its original position
+          triggerHaptic(15, !noMotion);
+        }
+      }
+      return;
+    }
+
+    // 2. Finish touch wall drag -> stage pendingWall for explicit Rotate/Confirm/Cancel
+    if (touchWallDrag && e.pointerId === touchWallDrag.pointerId) {
+      const wall = touchWallDrag.wall;
+      setTouchWallDrag(null);
+      try {
+        svgRef.current.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+      if (wall) {
+        onSelectPendingWall(wall);
+        triggerHaptic(8, !noMotion);
+      }
+      return;
+    }
+
+    // 3. Regular click / tap interaction
+    const svgPt = clientToSvgPoint(svgRef.current, e.clientX, e.clientY, N);
+    const isTouch = e.pointerType === 'touch';
+    const hit = hitTestBoardPoint(svgPt.x, svgPt.y, N, rotated, {
+      forcedOrientation,
+      isTouch,
+    });
+
+    if (hit.kind === 'wall' && currentPlayerWalls > 0) {
+      if (isTouch || inputMode !== 'pawn') {
+        if (
+          pendingWall &&
+          pendingWall.row === hit.wall.row &&
+          pendingWall.col === hit.wall.col &&
+          pendingWall.orientation === hit.wall.orientation
+        ) {
+          safeSubmitMove({ type: 'wall', wall: hit.wall });
+        } else {
+          onSelectPendingWall(hit.wall);
+        }
+      } else {
+        safeSubmitMove({ type: 'wall', wall: hit.wall });
+      }
+      return;
+    }
+
+    if (hit.kind === 'cell') {
+      if (inputMode === 'pawn') {
+        if (legalPawnSet.has(`${hit.row},${hit.col}`)) {
+          safeSubmitMove({ type: 'pawn', to: { row: hit.row, col: hit.col } });
+        }
+      } else if (!isTouch && currentPlayerWalls > 0) {
+        // In explicit desktop wall mode, snap only if clicking near a valid anchor
+        const snapped = snapSvgPointToWall(svgPt.x, svgPt.y, N, rotated, forcedOrientation);
+        if (snapped) {
+          if (
+            pendingWall &&
+            pendingWall.row === snapped.row &&
+            pendingWall.col === snapped.col &&
+            pendingWall.orientation === snapped.orientation
+          ) {
+            safeSubmitMove({ type: 'wall', wall: snapped });
+          } else {
+            onSelectPendingWall(snapped);
+          }
+        }
+      }
+    }
+  };
+
+  const handleSvgPointerCancel = () => {
+    setPawnDrag(null);
+    setTouchWallDrag(null);
+    setHoveredWall(null);
+  };
+
+  const handleSvgPointerLeave = () => {
+    if (!pawnDrag && !touchWallDrag) {
+      setHoveredWall(null);
+      setHoveredCell(null);
+    }
+  };
 
   const renderWallRect = (
     row: number,
@@ -271,38 +641,58 @@ export const GameBoard: React.FC<GameBoardProps> = ({
     fill: string,
     stroke: string,
     opacity = 1,
-    glow = false
+    glow = false,
+    animatePop = false
   ) => {
-    const vr = toVisualWallRow(row);
-    const vc = toVisualWallCol(col);
-    const thickness = wallDesign === 'minimal' ? GAP - 5 : GAP - 2;
+    const vr = toVisualWallRow(row, N, rotated);
+    const vc = toVisualWallCol(col, N, rotated);
+    const thickness = wallDesign === 'minimal' ? BOARD_GAP - 5 : BOARD_GAP - 2;
     const rx = wallDesign === 'beveled' ? 2 : thickness / 2;
-    const offset = (GAP - thickness) / 2;
+    const offset = (BOARD_GAP - thickness) / 2;
     const effectiveStroke =
       wallDesign === 'laser' ? '#22D3EE' : highContrast ? '#FFFFFF' : stroke;
     const effectiveFilter =
       glow || wallDesign === 'laser'
-        ? `drop-shadow(0 0 ${wallDesign === 'laser' ? '10px rgba(34,211,238,0.85)' : '8px rgba(139,92,246,0.75)'})`
+        ? `drop-shadow(0 0 ${wallDesign === 'laser' ? '9px rgba(34,211,238,0.8)' : '7px rgba(139,92,246,0.65)'})`
         : undefined;
 
-    if (orientation === 'H') {
-      const x = PAD + vc * STEP;
-      const y = PAD + vr * STEP + CELL + offset;
-      const width = CELL * 2 + GAP;
-      return (
-        <g opacity={opacity}>
-          <rect
-            x={x}
-            y={y}
-            width={width}
-            height={thickness}
-            rx={rx}
-            fill={fill}
-            stroke={effectiveStroke}
-            strokeWidth={glow || highContrast ? 2 : 1}
-            style={effectiveFilter ? { filter: effectiveFilter } : undefined}
-          />
-          {wallDesign === 'beveled' && (
+    const x =
+      orientation === 'H'
+        ? BOARD_PAD + vc * BOARD_STEP
+        : BOARD_PAD + vc * BOARD_STEP + BOARD_CELL + offset;
+    const y =
+      orientation === 'H'
+        ? BOARD_PAD + vr * BOARD_STEP + BOARD_CELL + offset
+        : BOARD_PAD + vr * BOARD_STEP;
+    const width = orientation === 'H' ? BOARD_CELL * 2 + BOARD_GAP : thickness;
+    const height = orientation === 'H' ? thickness : BOARD_CELL * 2 + BOARD_GAP;
+
+    const Wrapper = animatePop && !noMotion ? motion.g : 'g';
+    const animProps =
+      animatePop && !noMotion
+        ? {
+            initial: { opacity: 0.35, scale: 0.92 },
+            animate: { opacity, scale: 1 },
+            transition: { duration: 0.16, ease: 'easeOut' as const },
+            style: { transformOrigin: `${x + width / 2}px ${y + height / 2}px` },
+          }
+        : { opacity };
+
+    return (
+      <Wrapper {...animProps}>
+        <rect
+          x={x}
+          y={y}
+          width={width}
+          height={height}
+          rx={rx}
+          fill={fill}
+          stroke={effectiveStroke}
+          strokeWidth={glow || highContrast ? 2 : 1}
+          style={effectiveFilter ? { filter: effectiveFilter } : undefined}
+        />
+        {wallDesign === 'beveled' &&
+          (orientation === 'H' ? (
             <line
               x1={x + 4}
               y1={y + 2}
@@ -312,83 +702,79 @@ export const GameBoard: React.FC<GameBoardProps> = ({
               strokeWidth={1.2}
               opacity={0.45}
             />
-          )}
-        </g>
-      );
-    }
-
-    const x = PAD + vc * STEP + CELL + offset;
-    const y = PAD + vr * STEP;
-    const height = CELL * 2 + GAP;
-    return (
-      <g opacity={opacity}>
-        <rect
-          x={x}
-          y={y}
-          width={thickness}
-          height={height}
-          rx={rx}
-          fill={fill}
-          stroke={effectiveStroke}
-          strokeWidth={glow || highContrast ? 2 : 1}
-          style={effectiveFilter ? { filter: effectiveFilter } : undefined}
-        />
-        {wallDesign === 'beveled' && (
-          <line
-            x1={x + 2}
-            y1={y + 4}
-            x2={x + 2}
-            y2={y + height - 4}
-            stroke="#FFFFFF"
-            strokeWidth={1.2}
-            opacity={0.45}
-          />
-        )}
-      </g>
+          ) : (
+            <line
+              x1={x + 2}
+              y1={y + 4}
+              x2={x + 2}
+              y2={y + height - 4}
+              stroke="#FFFFFF"
+              strokeWidth={1.2}
+              opacity={0.45}
+            />
+          ))}
+      </Wrapper>
     );
   };
 
-  const handleWallGrooveClick = (
-    row: number,
-    col: number,
-    orientation: WallOrientation,
-    isTouchMode: boolean
-  ) => {
-    if (disabled || game.status !== 'playing') return;
-    if (isTouchMode) {
-      if (
-        pendingWall &&
-        pendingWall.row === row &&
-        pendingWall.col === col &&
-        pendingWall.orientation === orientation
-      ) {
-        onMove({ type: 'wall', wall: { row, col, orientation } });
-      } else {
-        onSelectPendingWall({ row, col, orientation });
-      }
-    } else {
-      onMove({ type: 'wall', wall: { row, col, orientation } });
+  // Determine cursor style cleanly based on current interaction state
+  const boardCursorClass = useMemo(() => {
+    if (!isInteractive) return 'cursor-default';
+    if (pawnDrag?.moved) return 'cursor-grabbing';
+    if (activePreview && previewValidation) {
+      return previewValidation.valid ? 'cursor-pointer' : 'cursor-not-allowed';
     }
-  };
+    if (hoveredCell && inputMode === 'pawn') {
+      if (
+        currentPlayer &&
+        hoveredCell.row === currentPlayer.position.row &&
+        hoveredCell.col === currentPlayer.position.col
+      ) {
+        return 'cursor-grab';
+      }
+      if (legalPawnSet.has(`${hoveredCell.row},${hoveredCell.col}`)) {
+        return 'cursor-pointer';
+      }
+    }
+    return 'cursor-default';
+  }, [isInteractive, pawnDrag, activePreview, previewValidation, hoveredCell, inputMode, currentPlayer, legalPawnSet]);
 
   const patternId = `pc-tex-${boardTexture}`;
+  const isActivelyDragging = Boolean(pawnDrag || touchWallDrag || externalWallDrag?.active);
 
   return (
     <div
       tabIndex={0}
       onKeyDown={handleKeyDown}
-      onMouseLeave={() => setHoveredWall(null)}
+      onMouseLeave={handleSvgPointerLeave}
       aria-label="PathClash Game Board"
-      className={`relative mx-auto w-full max-w-[600px] aspect-square select-none rounded-2xl outline-none focus-visible:ring-2 focus-visible:ring-[#8B5CF6] ${
+      className={`relative mx-auto w-full aspect-square select-none rounded-2xl outline-none focus-visible:ring-2 focus-visible:ring-[#8B5CF6] ${className} ${
         shaking ? 'animate-pc-shake' : ''
       }`}
     >
+      {/* Subtle floating invalid-placement reason pill */}
+      {activePreview && previewValidation && !previewValidation.valid && previewValidation.reason && (
+        <div
+          data-testid="wall-preview-reason"
+          className="pointer-events-none absolute top-2 left-1/2 z-20 -translate-x-1/2 whitespace-nowrap rounded-full border border-red-500/50 bg-[#090D19]/92 px-3 py-1 text-[11px] font-semibold text-red-200 shadow-lg backdrop-blur"
+        >
+          {previewValidation.reason}
+        </div>
+      )}
+
       <svg
+        ref={svgRef}
         viewBox={`0 0 ${viewSize} ${viewSize}`}
-        className="h-full w-full rounded-2xl shadow-2xl"
+        onPointerMove={handleSvgPointerMove}
+        onPointerDown={handleSvgPointerDown}
+        onPointerUp={handleSvgPointerUp}
+        onPointerCancel={handleSvgPointerCancel}
+        onPointerLeave={handleSvgPointerLeave}
+        className={`h-full w-full rounded-2xl shadow-2xl ${boardCursorClass}`}
         style={{
           backgroundColor: highContrast ? '#02040A' : theme.boardBg,
           border: `${highContrast ? '2.5px' : '1.5px'} solid ${highContrast ? '#FFFFFF' : theme.boardBorder}`,
+          touchAction: isActivelyDragging || inputMode !== 'pawn' ? 'none' : 'pan-y',
         }}
       >
         <defs>
@@ -415,44 +801,44 @@ export const GameBoard: React.FC<GameBoardProps> = ({
           <rect x={0} y={0} width={viewSize} height={viewSize} fill={`url(#${patternId})`} pointerEvents="none" />
         )}
 
-        {/* Goal-edge accent strips (Top/Bottom always, plus Left/Right for 4-Player Arena) */}
+        {/* Goal-edge accent strips */}
         <rect
-          x={PAD}
-          y={PAD - 6}
+          x={BOARD_PAD}
+          y={BOARD_PAD - 6}
           width={boardInner}
           height={highContrast ? 4 : 3}
           rx={1.5}
           fill={rotated ? playerColors[1] : playerColors[0]}
-          opacity={highContrast ? 1 : 0.78}
+          opacity={highContrast ? 1 : 0.82}
         />
         <rect
-          x={PAD}
-          y={PAD + boardInner + 3}
+          x={BOARD_PAD}
+          y={BOARD_PAD + boardInner + 3}
           width={boardInner}
           height={highContrast ? 4 : 3}
           rx={1.5}
           fill={rotated ? playerColors[0] : playerColors[1]}
-          opacity={highContrast ? 1 : 0.78}
+          opacity={highContrast ? 1 : 0.82}
         />
         {isFourPlayer && (
           <>
             <rect
-              x={PAD + boardInner + 3}
-              y={PAD}
+              x={BOARD_PAD + boardInner + 3}
+              y={BOARD_PAD}
               width={highContrast ? 4 : 3}
               height={boardInner}
               rx={1.5}
               fill={rotated ? playerColors[3] : playerColors[2]}
-              opacity={highContrast ? 1 : 0.8}
+              opacity={highContrast ? 1 : 0.82}
             />
             <rect
-              x={PAD - 6}
-              y={PAD}
+              x={BOARD_PAD - 6}
+              y={BOARD_PAD}
               width={highContrast ? 4 : 3}
               height={boardInner}
               rx={1.5}
               fill={rotated ? playerColors[2] : playerColors[3]}
-              opacity={highContrast ? 1 : 0.8}
+              opacity={highContrast ? 1 : 0.82}
             />
           </>
         )}
@@ -463,6 +849,11 @@ export const GameBoard: React.FC<GameBoardProps> = ({
             const x = cellX(c);
             const y = cellY(r);
             const isLegal = legalPawnSet.has(`${r},${c}`) && inputMode === 'pawn';
+            const isDragTarget =
+              Boolean(pawnDrag?.moved) &&
+              isLegal &&
+              pawnDrag?.hoveredCell?.row === r &&
+              pawnDrag?.hoveredCell?.col === c;
             const isP1Goal = r === 0;
             const isP2Goal = r === N - 1;
             const isKbFocused = kbCursor?.row === r && kbCursor?.col === c;
@@ -476,53 +867,43 @@ export const GameBoard: React.FC<GameBoardProps> = ({
             else if (isP2Goal) fill = highContrast ? '#083344' : theme.goalP2Bg;
 
             return (
-              <g
-                key={`cell-${r}-${c}`}
-                onClick={() => {
-                  if (disabled || game.status !== 'playing') return;
-                  if (inputMode === 'pawn') {
-                    if (isLegal) {
-                      onMove({ type: 'pawn', to: { row: r, col: c } });
-                    }
-                  } else {
-                    const wr = Math.min(r, N - 2);
-                    const wc = Math.min(c, N - 2);
-                    const orientation: WallOrientation = inputMode === 'wall_H' ? 'H' : 'V';
-                    handleWallGrooveClick(wr, wc, orientation, true);
-                  }
-                }}
-                className={isLegal || inputMode !== 'pawn' ? 'cursor-pointer' : ''}
-              >
+              <g key={`cell-${r}-${c}`} data-cell={`${r}-${c}`}>
                 <rect
                   x={x}
                   y={y}
-                  width={CELL}
-                  height={CELL}
+                  width={BOARD_CELL}
+                  height={BOARD_CELL}
                   rx={8}
-                  fill={fill}
+                  fill={isDragTarget ? `${activePlayerColor}33` : fill}
                   stroke={
-                    isKbFocused
-                      ? '#22D3EE'
-                      : isLegal
-                        ? highContrast
-                          ? '#22C55E'
-                          : theme.legalDot
-                        : isLastPawnDest
-                          ? 'rgba(248, 250, 252, 0.5)'
-                          : highContrast
-                            ? 'rgba(255,255,255,0.28)'
-                            : 'transparent'
+                    isDragTarget
+                      ? activePlayerColor
+                      : isKbFocused
+                        ? '#22D3EE'
+                        : isLegal
+                          ? highContrast
+                            ? '#22C55E'
+                            : theme.legalDot
+                          : isLastPawnDest
+                            ? 'rgba(248, 250, 252, 0.48)'
+                            : highContrast
+                              ? 'rgba(255,255,255,0.28)'
+                              : 'transparent'
                   }
-                  strokeWidth={isKbFocused ? 2.5 : isLegal ? 2.2 : highContrast ? 1.2 : 1.5}
+                  strokeWidth={isDragTarget ? 2.8 : isKbFocused ? 2.5 : isLegal ? 2 : highContrast ? 1.2 : 1.5}
                   className="transition-colors duration-150"
                 />
                 {isLegal && (
                   <circle
-                    cx={x + CELL / 2}
-                    cy={y + CELL / 2}
-                    r={highContrast ? 8 : 6.5}
-                    fill={highContrast ? '#22C55E' : theme.legalDot}
-                    opacity={highContrast ? 0.95 : 0.78}
+                    cx={x + BOARD_CELL / 2}
+                    cy={y + BOARD_CELL / 2}
+                    r={isDragTarget ? 8.5 : highContrast ? 8 : 6.5}
+                    fill={isDragTarget ? activePlayerColor : highContrast ? '#22C55E' : theme.legalDot}
+                    opacity={isDragTarget ? 0.95 : highContrast ? 0.95 : 0.78}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      safeSubmitMove({ type: 'pawn', to: { row: r, col: c } });
+                    }}
                   />
                 )}
               </g>
@@ -534,7 +915,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
         {shortestPaths.map(({ playerId, color, path }) => {
           if (path.length < 2) return null;
           const points = path
-            .map((p) => `${cellX(p.col) + CELL / 2},${cellY(p.row) + CELL / 2}`)
+            .map((p) => `${cellX(p.col) + BOARD_CELL / 2},${cellY(p.row) + BOARD_CELL / 2}`)
             .join(' ');
           return (
             <polyline
@@ -552,49 +933,6 @@ export const GameBoard: React.FC<GameBoardProps> = ({
           );
         })}
 
-        {/* Interactive wall groove hitboxes */}
-        {!disabled && game.status === 'playing' && currentPlayerWalls > 0 && (
-          <g>
-            {Array.from({ length: N - 1 }).map((_, wr) =>
-              Array.from({ length: N - 1 }).map((__, wc) => {
-                const vr = toVisualWallRow(wr);
-                const vc = toVisualWallCol(wc);
-                const gx = PAD + vc * STEP;
-                const gy = PAD + vr * STEP;
-
-                return (
-                  <g key={`groove-${wr}-${wc}`}>
-                    {(inputMode === 'pawn' || inputMode === 'wall_H') && (
-                      <rect
-                        x={gx + 8}
-                        y={gy + CELL - 3}
-                        width={CELL * 2 + GAP - 16}
-                        height={GAP + 6}
-                        fill="transparent"
-                        className="cursor-pointer"
-                        onMouseEnter={() => setHoveredWall({ row: wr, col: wc, orientation: 'H' })}
-                        onClick={() => handleWallGrooveClick(wr, wc, 'H', inputMode !== 'pawn')}
-                      />
-                    )}
-                    {(inputMode === 'pawn' || inputMode === 'wall_V') && (
-                      <rect
-                        x={gx + CELL - 3}
-                        y={gy + 8}
-                        width={GAP + 6}
-                        height={CELL * 2 + GAP - 16}
-                        fill="transparent"
-                        className="cursor-pointer"
-                        onMouseEnter={() => setHoveredWall({ row: wr, col: wc, orientation: 'V' })}
-                        onClick={() => handleWallGrooveClick(wr, wc, 'V', inputMode !== 'pawn')}
-                      />
-                    )}
-                  </g>
-                );
-              })
-            )}
-          </g>
-        )}
-
         {/* Placed walls */}
         {game.walls.map((w, idx) => {
           const isLatest =
@@ -602,6 +940,8 @@ export const GameBoard: React.FC<GameBoardProps> = ({
             lastMove.action.wall.row === w.row &&
             lastMove.action.wall.col === w.col &&
             lastMove.action.wall.orientation === w.orientation;
+          const ownerColor =
+            typeof w.placedBy === 'number' ? playerColors[w.placedBy] : '#8B5CF6';
 
           return (
             <g key={`wall-${idx}-${w.row}-${w.col}-${w.orientation}`} pointerEvents="none">
@@ -610,25 +950,31 @@ export const GameBoard: React.FC<GameBoardProps> = ({
                 w.col,
                 w.orientation,
                 highContrast ? '#F8FAFC' : theme.wallColor,
-                isLatest ? '#8B5CF6' : theme.wallStroke,
+                isLatest ? ownerColor : theme.wallStroke,
                 1,
+                isLatest,
                 isLatest
               )}
             </g>
           );
         })}
 
-        {/* Active wall preview */}
+        {/* Active wall preview (valid uses player's theme color; invalid uses subtle red) */}
         {activePreview && previewValidation && (
-          <g pointerEvents="none">
+          <g
+            data-testid="wall-preview"
+            data-valid={previewValidation.valid ? 'true' : 'false'}
+            data-wall={`${activePreview.row}-${activePreview.col}-${activePreview.orientation}`}
+            pointerEvents="none"
+          >
             {renderWallRect(
               activePreview.row,
               activePreview.col,
               activePreview.orientation,
-              previewValidation.valid ? theme.wallPreviewValid : theme.wallPreviewInvalid,
+              previewValidation.valid ? activePlayerColor : 'rgba(239, 68, 68, 0.55)',
               previewValidation.valid ? '#F8FAFC' : '#FCA5A5',
-              0.92,
-              true
+              previewValidation.valid ? 0.88 : 0.82,
+              previewValidation.valid
             )}
           </g>
         )}
@@ -636,8 +982,14 @@ export const GameBoard: React.FC<GameBoardProps> = ({
         {/* Pawns */}
         {game.players.map((player) => {
           if (player.eliminated) return null;
-          const cx = cellX(player.position.col) + CELL / 2;
-          const cy = cellY(player.position.row) + CELL / 2;
+          const isBeingDragged =
+            Boolean(pawnDrag?.moved) && player.id === game.currentPlayerIndex;
+          const cx = isBeingDragged
+            ? pawnDrag!.svgX
+            : cellX(player.position.col) + BOARD_CELL / 2;
+          const cy = isBeingDragged
+            ? pawnDrag!.svgY
+            : cellY(player.position.row) + BOARD_CELL / 2;
           const fill = playerColors[player.id] ?? theme.p1Color;
           const isActiveTurn =
             game.status === 'playing' && game.currentPlayerIndex === player.id;
@@ -645,10 +997,11 @@ export const GameBoard: React.FC<GameBoardProps> = ({
           return (
             <motion.g
               key={`pawn-${player.id}`}
+              data-testid={`pawn-${player.id}`}
               initial={false}
-              animate={{ x: cx, y: cy }}
+              animate={{ x: cx, y: cy, scale: isBeingDragged ? 1.14 : 1 }}
               transition={
-                noMotion
+                noMotion || isBeingDragged
                   ? { duration: 0 }
                   : animIntensity === 'subtle'
                     ? { duration: 0.14 }
@@ -656,7 +1009,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
               }
               pointerEvents="none"
             >
-              {isActiveTurn && (
+              {isActiveTurn && !isBeingDragged && (
                 <circle
                   cx={0}
                   cy={0}
@@ -664,10 +1017,15 @@ export const GameBoard: React.FC<GameBoardProps> = ({
                   fill="none"
                   stroke={fill}
                   strokeWidth={highContrast ? 3 : 2.5}
-                  opacity={highContrast ? 0.9 : 0.6}
+                  opacity={highContrast ? 0.92 : 0.65}
                 />
               )}
-              {renderPawnGlyph(pawnShape, fill, highContrast ? '#FFFFFF' : '#F8FAFC')}
+              {renderPawnGlyph(
+                pawnShape,
+                fill,
+                highContrast ? '#FFFFFF' : '#F8FAFC',
+                isBeingDragged
+              )}
             </motion.g>
           );
         })}
@@ -682,24 +1040,26 @@ export const GameBoard: React.FC<GameBoardProps> = ({
           return (
             <React.Fragment key={`coord-${i}`}>
               <text
-                x={PAD + i * STEP + CELL / 2}
+                x={BOARD_PAD + i * BOARD_STEP + BOARD_CELL / 2}
                 y={viewSize - 7}
                 textAnchor="middle"
                 fill={highContrast ? '#F8FAFC' : theme.coordColor}
                 fontSize={11}
                 fontWeight={highContrast ? 700 : 600}
                 fontFamily="JetBrains Mono, monospace"
+                pointerEvents="none"
               >
                 {fileChar}
               </text>
               <text
                 x={viewSize - 11}
-                y={PAD + i * STEP + CELL / 2 + 4}
+                y={BOARD_PAD + i * BOARD_STEP + BOARD_CELL / 2 + 4}
                 textAnchor="middle"
                 fill={highContrast ? '#F8FAFC' : theme.coordColor}
                 fontSize={11}
                 fontWeight={highContrast ? 700 : 600}
                 fontFamily="JetBrains Mono, monospace"
+                pointerEvents="none"
               >
                 {rankNum}
               </text>

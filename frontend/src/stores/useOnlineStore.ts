@@ -26,10 +26,12 @@ interface OnlineStoreState {
 
   // Active online / spectator match
   match: OnlineMatchDTO | null;
-  clocksMs: [number, number];
+  clocksMs: number[];
   inputMode: InputMode;
   pendingWall: { row: number; col: number; orientation: WallOrientation } | null;
   submitting: boolean;
+  reconnecting: boolean;
+  lastAnimatedPly: number;
   errorToast: string | null;
   errorNonce: number;
 
@@ -38,12 +40,13 @@ interface OnlineStoreState {
   fetchLeaderboard: () => Promise<void>;
   fetchHistory: () => Promise<void>;
 
-  startQueue: (mode: 'quick' | 'ranked', timeSec: number, incSec: number) => Promise<boolean>;
+  startQueue: (mode: 'quick' | 'ranked' | 'four_player', timeSec: number, incSec: number) => Promise<boolean>;
   pollQueue: () => Promise<string | null>;
   cancelQueue: () => Promise<void>;
 
   createPrivateRoom: (opts: {
-    mode?: 'friend' | 'quick' | 'ranked';
+    mode?: 'friend' | 'quick' | 'ranked' | 'four_player';
+    player_count?: 2 | 4;
     board_size?: 7 | 9 | 11;
     walls_per_player?: number;
     time_control_sec?: number;
@@ -82,6 +85,8 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
   inputMode: 'pawn',
   pendingWall: null,
   submitting: false,
+  reconnecting: false,
+  lastAnimatedPly: -1,
   errorToast: null,
   errorNonce: 0,
 
@@ -121,7 +126,7 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
   startQueue: async (mode, timeSec, incSec) => {
     const auth = useAuthStore.getState();
     let token = auth.token;
-    if (mode === 'quick' && !token) {
+    if ((mode === 'quick' || mode === 'four_player') && !token) {
       token = await auth.ensureSession();
     }
     if (!token) {
@@ -278,6 +283,9 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
         set({
           match: res.match,
           clocksMs: res.match.clocks_ms,
+          lastAnimatedPly: res.match.state.ply,
+          reconnecting: false,
+          backendOnline: true,
           room: null,
           ticket: null,
           inputMode: 'pawn',
@@ -299,16 +307,24 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
   pollMatch: async () => {
     const { match, submitting } = get();
     if (!match || submitting) return;
+    const requestedMatchId = match.id;
+    const requestedVersion = match.state_version;
     const token = useAuthStore.getState().token;
     try {
-      const res = await api.getMatchState(match.id, match.state_version, token);
+      const res = await api.getMatchState(requestedMatchId, requestedVersion, token);
+      const current = get().match;
+      // Guard against stale/out-of-order responses
+      if (!current || current.id !== requestedMatchId) return;
+
       if (res.unchanged) {
-        set({ clocksMs: res.clocks_ms, backendOnline: true });
+        set({ clocksMs: res.clocks_ms, backendOnline: true, reconnecting: false });
         return;
       }
 
-      const prevPly = match.state.ply;
       const nextMatch = res.match;
+      if (nextMatch.state_version < current.state_version) {
+        return;
+      }
 
       // Auto-follow into rematch if both players accepted
       if (nextMatch.rematch_match_id && !nextMatch.is_spectator) {
@@ -316,7 +332,10 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
         return;
       }
 
-      if (nextMatch.state.ply > prevPly) {
+      const prevAnimatedPly = get().lastAnimatedPly;
+      let nextAnimatedPly = prevAnimatedPly;
+      if (nextMatch.state.ply > prevAnimatedPly) {
+        nextAnimatedPly = nextMatch.state.ply;
         const lastMove = nextMatch.state.moveHistory[nextMatch.state.moveHistory.length - 1];
         if (nextMatch.status === 'finished') {
           soundManager.play('win');
@@ -328,14 +347,16 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
       set({
         match: nextMatch,
         clocksMs: nextMatch.clocks_ms,
+        lastAnimatedPly: nextAnimatedPly,
         backendOnline: true,
+        reconnecting: false,
       });
 
       if (nextMatch.status === 'finished') {
         void useAuthStore.getState().refreshProfile();
       }
     } catch {
-      set({ backendOnline: false });
+      set({ backendOnline: false, reconnecting: true });
     }
   },
 
@@ -358,6 +379,9 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
       set({
         match: res.match,
         clocksMs: res.match.clocks_ms,
+        lastAnimatedPly: res.match.state.ply,
+        backendOnline: true,
+        reconnecting: false,
         inputMode: 'pawn',
         pendingWall: null,
         submitting: false,
@@ -365,7 +389,7 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
       return true;
     } catch (err) {
       soundManager.play('invalid');
-      // If server returned latest match state on 409 conflict, resync cleanly
+      // Reconcile rejected move with authoritative server state when provided
       const updated =
         err instanceof APIError &&
         typeof err.data === 'object' &&
@@ -376,8 +400,19 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
 
       set((s) => ({
         submitting: false,
-        match: updated ?? s.match,
-        clocksMs: updated ? updated.clocks_ms : s.clocksMs,
+        match:
+          updated && (!s.match || updated.state_version >= s.match.state_version)
+            ? updated
+            : s.match,
+        clocksMs:
+          updated && (!s.match || updated.state_version >= s.match.state_version)
+            ? updated.clocks_ms
+            : s.clocksMs,
+        lastAnimatedPly:
+          updated && (!s.match || updated.state_version >= s.match.state_version)
+            ? updated.state.ply
+            : s.lastAnimatedPly,
+        pendingWall: null,
         errorToast: err instanceof Error ? err.message : 'Move rejected by server.',
         errorNonce: s.errorNonce + 1,
       }));
@@ -451,8 +486,10 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
       return;
     }
     const active = match.state.currentPlayerIndex;
-    const next: [number, number] = [clocksMs[0], clocksMs[1]];
-    next[active] = Math.max(0, next[active] - deltaMs);
+    const next = [...clocksMs];
+    if (active < next.length) {
+      next[active] = Math.max(0, next[active] - deltaMs);
+    }
     set({ clocksMs: next });
   },
 

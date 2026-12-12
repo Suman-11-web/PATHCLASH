@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Award,
   BookOpen,
   Bot,
   Eye,
@@ -12,6 +13,7 @@ import {
   Play,
   Plus,
   Radio,
+  RotateCcw,
   Sliders,
   Swords,
   Trophy,
@@ -26,6 +28,7 @@ import { TIME_CONTROLS, useGameStore } from '../stores/useGameStore';
 import type { TimeControl } from '../stores/useGameStore';
 import { useAuthStore } from '../stores/useAuthStore';
 import { useOnlineStore } from '../stores/useOnlineStore';
+import { usePwaStore } from '../stores/usePwaStore';
 
 interface LobbyPageProps {
   onEnterOfflineMatch: () => void;
@@ -36,6 +39,7 @@ interface LobbyPageProps {
   onOpenAuth: (tab?: 'login' | 'register') => void;
   onOpenPuzzles?: () => void;
   onOpenLeaderboard?: () => void;
+  onOpenTournaments?: () => void;
   onOpenProfile?: (username: string) => void;
   onOpenReplay?: (matchId: string) => void;
 }
@@ -49,11 +53,13 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
   onOpenAuth,
   onOpenPuzzles,
   onOpenLeaderboard,
+  onOpenTournaments,
   onOpenProfile,
   onOpenReplay,
 }) => {
-  const startMatch = useGameStore((s) => s.startMatch);
+  const { startMatch, savedGameMeta, checkSavedGame, resumeSavedGame, discardSavedGame } = useGameStore();
   const profile = useAuthStore((s) => s.profile);
+  const isOnline = usePwaStore((s) => s.isOnline);
 
   const {
     backendOnline,
@@ -74,15 +80,25 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
     clearError,
   } = useOnlineStore();
 
+  const onlineReady = isOnline && backendOnline;
+
   const [selectedAI, setSelectedAI] = useState<AIDifficulty>('casual');
   const [selectedTime, setSelectedTime] = useState<TimeControl>(TIME_CONTROLS[2]); // 5+3 default
   const [customBoardSize, setCustomBoardSize] = useState<BoardSize>(9);
   const [customWalls, setCustomWalls] = useState<number>(10);
   const [showCustom, setShowCustom] = useState(false);
+  const [fourPlayerWalls, setFourPlayerWalls] = useState<number>(5);
+  const [fourPlayerAiSlots, setFourPlayerAiSlots] = useState<boolean[]>([false, false, true, true]);
   const [roomCodeInput, setRoomCodeInput] = useState('');
+
+  // Check for unfinished offline games in IndexedDB
+  useEffect(() => {
+    void checkSavedGame();
+  }, [checkSavedGame]);
 
   // Initial fetch & adaptive lobby polling (every 4.5s while visible)
   useEffect(() => {
+    if (!isOnline) return;
     void fetchLobby();
     void fetchLeaderboard();
     void fetchHistory();
@@ -196,8 +212,98 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
     onEnterOfflineMatch();
   };
 
+  const launchLocalFourPlayer = () => {
+    startMatch({
+      mode: 'local_4p',
+      playerCount: 4,
+      boardSize: 9,
+      wallsPerPlayer: fourPlayerWalls,
+      aiDifficulty: selectedAI,
+      aiSlots: fourPlayerAiSlots,
+      timeControl: selectedTime,
+    });
+    onEnterOfflineMatch();
+  };
+
+  const handleFourPlayerQueue = async () => {
+    const ok = await startQueue(
+      'four_player',
+      selectedTime.initialSeconds || 300,
+      selectedTime.incrementSeconds
+    );
+    if (ok) {
+      const match = useOnlineStore.getState().match;
+      if (match) onEnterOnlineMatch(match.id);
+    }
+  };
+
+  const handleCreateFourPlayerRoom = async () => {
+    const room = await createPrivateRoom({
+      mode: 'four_player',
+      player_count: 4,
+      board_size: 9,
+      walls_per_player: fourPlayerWalls,
+      time_control_sec: selectedTime.initialSeconds,
+      increment_sec: selectedTime.incrementSeconds,
+      is_public: false,
+    });
+    if (room) onEnterRoom();
+  };
+
+  const handleResumeSaved = async () => {
+    const ok = await resumeSavedGame();
+    if (ok) onEnterOfflineMatch();
+  };
+
   return (
     <div className="mx-auto max-w-5xl space-y-6 px-4 py-6 pb-24 lg:pb-10">
+      {/* Offline Connectivity Notice */}
+      {!isOnline && (
+        <div
+          data-testid="lobby-offline-banner"
+          className="flex items-center gap-2.5 rounded-2xl border border-amber-500/40 bg-amber-500/15 px-4 py-3 text-xs font-semibold text-amber-200"
+        >
+          <WifiOff className="h-4 w-4 shrink-0 text-amber-400" />
+          Offline Mode — Online multiplayer, rankings, and tournaments require internet. Computer AI (5 levels), Local 2P, Local 4P, and cached Puzzles are ready to play.
+        </div>
+      )}
+
+      {/* Resume Saved Offline Game Banner */}
+      {savedGameMeta && (
+        <div
+          data-testid="saved-offline-game-banner"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#22D3EE]/40 bg-[#22D3EE]/10 px-5 py-3.5"
+        >
+          <div className="flex items-center gap-3">
+            <RotateCcw className="h-4 w-4 text-[#22D3EE]" />
+            <div>
+              <div className="text-xs font-extrabold text-[var(--pc-text)]">
+                Unfinished Offline Match Saved ({savedGameMeta.playerCount}P · {savedGameMeta.ply} plies)
+              </div>
+              <div className="text-[11px] text-[var(--pc-text-muted)]">
+                Stored locally in IndexedDB — resume right where you left off.
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void discardSavedGame()}
+              className="rounded-xl border border-[var(--pc-border)] bg-[var(--pc-surface)] px-3 py-1.5 text-xs font-semibold text-[var(--pc-text-muted)] hover:text-[var(--pc-text)]"
+            >
+              Discard
+            </button>
+            <button
+              type="button"
+              data-testid="resume-offline-game-btn"
+              onClick={() => void handleResumeSaved()}
+              className="rounded-xl bg-[#22D3EE] px-4 py-1.5 text-xs font-extrabold text-slate-950 hover:brightness-110"
+            >
+              Resume Match
+            </button>
+          </div>
+        </div>
+      )}
       {/* Error banner */}
       {errorToast && (
         <div
@@ -499,6 +605,137 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
           </div>
         </section>
       )}
+
+      {/* Four-Player Arena & Free-Entry Tournaments Strip */}
+      <section
+        data-testid="four-player-arena-section"
+        className="rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--pc-border)] pb-3.5">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="rounded-full bg-amber-500/20 px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-amber-300">
+                4-Player Arena
+              </span>
+              <h2 className="text-sm font-extrabold text-[var(--pc-text)]">
+                Four-Edge Tactical Showdown
+              </h2>
+            </div>
+            <p className="mt-0.5 text-xs text-[var(--pc-text-muted)]">
+              South, North, West, and East race across the 9×9 grid with {fourPlayerWalls} walls each. Play online or locally with optional AI bots.
+            </p>
+          </div>
+          {onOpenTournaments && (
+            <button
+              type="button"
+              data-testid="lobby-open-tournaments-btn"
+              onClick={onOpenTournaments}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#8B5CF6]/40 bg-[#8B5CF6]/15 px-3.5 py-2 text-xs font-bold text-[#A78BFA] hover:bg-[#8B5CF6]/25"
+            >
+              <Award className="h-4 w-4" /> Free-Entry Tournaments
+            </button>
+          )}
+        </div>
+
+        <div className="mt-4 grid gap-4 lg:grid-cols-[1.25fr_1fr]">
+          {/* Local 4P Configurator with AI Bot Slots */}
+          <div className="rounded-xl border border-[var(--pc-border)] bg-[var(--pc-bg)]/50 p-4">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-[var(--pc-text)]">
+                Local 4-Player Slots &amp; Wall Inventory
+              </span>
+              <label className="flex items-center gap-2 text-[11px] font-semibold text-[var(--pc-text-muted)]">
+                Walls:
+                <select
+                  value={fourPlayerWalls}
+                  onChange={(e) => setFourPlayerWalls(Number(e.target.value))}
+                  className="rounded-lg border border-[var(--pc-border)] bg-[var(--pc-surface)] px-2 py-1 font-mono-num text-xs font-bold text-[var(--pc-text)]"
+                >
+                  {[3, 4, 5, 6, 7, 8].map((w) => (
+                    <option key={w} value={w}>
+                      {w} walls
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {(['South', 'North', 'West', 'East'] as const).map((edge, idx) => {
+                const colors = ['#8B5CF6', '#22D3EE', '#F59E0B', '#F43F5E'];
+                const isBot = fourPlayerAiSlots[idx];
+                return (
+                  <button
+                    key={edge}
+                    type="button"
+                    disabled={idx === 0}
+                    onClick={() =>
+                      setFourPlayerAiSlots((prev) =>
+                        prev.map((v, i) => (i === idx ? !v : v))
+                      )
+                    }
+                    className={`flex flex-col rounded-xl border p-2.5 text-left transition ${
+                      isBot
+                        ? 'border-[#8B5CF6]/50 bg-[#8B5CF6]/15'
+                        : 'border-[var(--pc-border)] bg-[var(--pc-surface)]'
+                    } ${idx === 0 ? 'cursor-default opacity-90' : 'hover:border-[#22D3EE]/50'}`}
+                  >
+                    <span className="flex items-center gap-1.5 text-[11px] font-bold text-[var(--pc-text)]">
+                      <span
+                        className="h-2.5 w-2.5 rounded-full"
+                        style={{ backgroundColor: colors[idx] }}
+                      />
+                      {edge}
+                    </span>
+                    <span className="mt-1 text-[10px] font-semibold text-[var(--pc-text-muted)]">
+                      {idx === 0 ? 'Human (P1)' : isBot ? 'AI Bot' : 'Human'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              data-testid="launch-local-4p-btn"
+              onClick={launchLocalFourPlayer}
+              className="mt-3 w-full rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#22D3EE] py-2.5 text-xs font-extrabold text-slate-950 transition hover:brightness-110"
+            >
+              Launch Local 4-Player Match (Offline Ready)
+            </button>
+          </div>
+
+          {/* Online 4P Queue & Private Room */}
+          <div className="flex flex-col justify-between gap-2.5 rounded-xl border border-[var(--pc-border)] bg-[var(--pc-bg)]/50 p-4">
+            <div>
+              <div className="text-xs font-bold text-[var(--pc-text)]">Online 4-Player Arena</div>
+              <p className="mt-1 text-[11px] text-[var(--pc-text-muted)]">
+                Server-authoritative 4-player turn rotation, elimination handling, spectators, and replay support.
+              </p>
+            </div>
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-1">
+              <button
+                type="button"
+                data-testid="four-player-queue-btn"
+                disabled={!onlineReady || Boolean(ticket)}
+                onClick={() => void handleFourPlayerQueue()}
+                className="w-full rounded-xl border border-[#22D3EE]/40 bg-[#22D3EE]/15 py-2.5 text-xs font-bold text-[#22D3EE] hover:bg-[#22D3EE]/25 disabled:opacity-40"
+              >
+                Join 4P Casual Queue
+              </button>
+              <button
+                type="button"
+                data-testid="create-4p-room-btn"
+                disabled={!onlineReady}
+                onClick={() => void handleCreateFourPlayerRoom()}
+                className="w-full rounded-xl border border-[var(--pc-border)] bg-[var(--pc-elevated)] py-2.5 text-xs font-bold text-[var(--pc-text)] hover:border-[#8B5CF6]/50 disabled:opacity-40"
+              >
+                Create 4P Private Room
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
 
       {/* Live Lobby (Join by Code + Open Rooms) & Live Spectator Matches */}
       <section className="grid gap-5 lg:grid-cols-[1.25fr_1fr]">

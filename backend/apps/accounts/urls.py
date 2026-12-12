@@ -1,11 +1,19 @@
 from django.urls import path
 from .views import (
+    ChangePasswordView,
+    DeleteAccountView,
     GuestSessionView,
     LeaderboardView,
     LoginView,
     LogoutView,
     MeView,
+    PasswordResetConfirmView,
+    PasswordResetRequestView,
+    PlayerBlockView,
     PlayerPublicProfileView,
+    PlayerReportCreateView,
+    PrivacySettingsView,
+    PublicStatusView,
     RegisterView,
 )
 
@@ -15,6 +23,15 @@ urlpatterns = [
     path("guest/", GuestSessionView.as_view(), name="auth-guest"),
     path("logout/", LogoutView.as_view(), name="auth-logout"),
     path("me/", MeView.as_view(), name="auth-me"),
+    path("public-status/", PublicStatusView.as_view(), name="auth-public-status"),
+    path("change-password/", ChangePasswordView.as_view(), name="auth-change-password"),
+    path("password-reset/request/", PasswordResetRequestView.as_view(), name="auth-password-reset-request"),
+    path("password-reset/confirm/", PasswordResetConfirmView.as_view(), name="auth-password-reset-confirm"),
+    path("account/", DeleteAccountView.as_view(), name="auth-delete-account"),
+    path("privacy/", PrivacySettingsView.as_view(), name="auth-privacy"),
+    path("blocks/", PlayerBlockView.as_view(), name="auth-blocks"),
+    path("blocks/<str:username>/", PlayerBlockView.as_view(), name="auth-unblock"),
+    path("reports/", PlayerReportCreateView.as_view(), name="auth-reports"),
     path("leaderboard/", LeaderboardView.as_view(), name="auth-leaderboard"),
     path("players/<str:username>/", PlayerPublicProfileView.as_view(), name="player-profile"),
 ]

@@ -20,6 +20,8 @@ import {
 } from 'lucide-react';
 import { analyzeMatchReplay, type MoveQuality } from '../ai/analysis';
 import { GameBoard } from '../components/GameBoard';
+import { applyMove, getAllShortestDistances } from '../game-engine';
+import type { GameState } from '../game-engine/types';
 import { api, type ReplayBundleDTO } from '../services/api';
 import { useAuthStore } from '../stores/useAuthStore';
 
@@ -99,14 +101,31 @@ export const ReplayStudioPage: React.FC<ReplayStudioPageProps> = ({
     };
   }, [matchId, localReplay, token]);
 
+  const isFourPlayer = (replay?.players.length ?? 2) === 4;
+
+  const fourPlayerStates = useMemo<GameState[]>(() => {
+    if (!replay || !isFourPlayer) return [];
+    const states: GameState[] = [{ ...replay.initial_state, moveHistory: [] }];
+    let cur = states[0];
+    for (const m of replay.moves) {
+      try {
+        cur = applyMove(cur, m.action);
+      } catch {
+        break;
+      }
+      states.push(cur);
+    }
+    return states;
+  }, [replay, isFourPlayer]);
+
   const analysis = useMemo(() => {
-    if (!replay) return null;
+    if (!replay || isFourPlayer) return null;
     const initial = {
       ...replay.initial_state,
       moveHistory: [],
     };
     return analyzeMatchReplay(initial, replay.moves);
-  }, [replay]);
+  }, [replay, isFourPlayer]);
 
   const maxPly = replay?.moves.length ?? 0;
 
@@ -172,7 +191,7 @@ export const ReplayStudioPage: React.FC<ReplayStudioPageProps> = ({
     );
   }
 
-  if (error || !replay || !analysis) {
+  if (error || !replay || (!isFourPlayer && !analysis)) {
     return (
       <div className="mx-auto max-w-xl px-4 py-12">
         <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-6 text-center">
@@ -189,8 +208,11 @@ export const ReplayStudioPage: React.FC<ReplayStudioPageProps> = ({
     );
   }
 
-  const currentBoardState = analysis.states[Math.min(plyIndex, analysis.states.length - 1)];
-  const currentPlyAnalysis = plyIndex > 0 ? analysis.plies[plyIndex - 1] : null;
+  const stateList = isFourPlayer ? fourPlayerStates : analysis!.states;
+  const currentBoardState = stateList[Math.min(plyIndex, stateList.length - 1)];
+  const currentPlyAnalysis = !isFourPlayer && analysis && plyIndex > 0 ? analysis.plies[plyIndex - 1] : null;
+  const fourPlayerDistances = isFourPlayer ? getAllShortestDistances(currentBoardState) : [];
+  const fourSeatColors = ['#8B5CF6', '#22D3EE', '#F59E0B', '#F43F5E'];
 
   // Normalize eval into 5%..95% visual bar for P0 (Violet) vs P1 (Cyan)
   const rawEval = currentPlyAnalysis?.evalP0 ?? 0;
@@ -269,11 +291,11 @@ export const ReplayStudioPage: React.FC<ReplayStudioPageProps> = ({
         <div className="space-y-4">
           {/* Players & Shortest Path Banner */}
           <div className="grid grid-cols-2 gap-3">
-            {[0, 1].map((seat) => {
-              const p = replay.players[seat];
+            {replay.players.map((p, seat) => {
               const isWinner = replay.winner_seat === seat;
-              const dist =
-                seat === 0
+              const dist = isFourPlayer
+                ? fourPlayerDistances[seat] ?? 0
+                : seat === 0
                   ? currentPlyAnalysis?.p0Distance ?? replay.board_size - 1
                   : currentPlyAnalysis?.p1Distance ?? replay.board_size - 1;
               return (
@@ -286,7 +308,7 @@ export const ReplayStudioPage: React.FC<ReplayStudioPageProps> = ({
                   <div className="flex min-w-0 items-center gap-2.5">
                     <span
                       className="h-3.5 w-3.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: seat === 0 ? '#8B5CF6' : '#22D3EE' }}
+                      style={{ backgroundColor: fourSeatColors[seat] ?? '#8B5CF6' }}
                     />
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 truncate text-xs font-bold text-[var(--pc-text)]">
@@ -294,7 +316,8 @@ export const ReplayStudioPage: React.FC<ReplayStudioPageProps> = ({
                         {isWinner && <Trophy className="h-3.5 w-3.5 text-amber-400" />}
                       </div>
                       <div className="font-mono-num text-[11px] text-[var(--pc-text-muted)]">
-                        Accuracy {analysis.playerAccuracy[seat]}% · Walls {currentBoardState.players[seat].wallsRemaining}
+                        {!isFourPlayer && analysis ? `Accuracy ${analysis.playerAccuracy[seat]}% · ` : ''}
+                        Walls {currentBoardState.players[seat]?.wallsRemaining ?? 0}
                       </div>
                     </div>
                   </div>
@@ -308,7 +331,7 @@ export const ReplayStudioPage: React.FC<ReplayStudioPageProps> = ({
           </div>
 
           {/* Advantage Evaluation Bar */}
-          {showAnalysis && (
+          {showAnalysis && !isFourPlayer && (
             <div className="rounded-xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-2.5">
               <div className="mb-1.5 flex items-center justify-between text-[11px] font-semibold">
                 <span className="text-[#A78BFA]">{replay.players[0].display_name}</span>
@@ -464,7 +487,7 @@ export const ReplayStudioPage: React.FC<ReplayStudioPageProps> = ({
 
         {/* Right: AI Analysis & Move Notation Log */}
         <div className="space-y-4">
-          {showAnalysis && (
+          {showAnalysis && !isFourPlayer && analysis && (
             <div className="rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-4">
               <div className="mb-3 flex items-center gap-2">
                 <Sparkles className="h-4 w-4 text-[#8B5CF6]" />
@@ -553,12 +576,46 @@ export const ReplayStudioPage: React.FC<ReplayStudioPageProps> = ({
           <div className="rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-4">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="text-sm font-bold text-[var(--pc-text)]">Move &amp; Wall History</h2>
-              <span className="font-mono-num text-[11px] text-[var(--pc-text-muted)]">
-                Walls: {analysis.summary.wallsPlaced[0]} / {analysis.summary.wallsPlaced[1]}
-              </span>
+              {analysis && (
+                <span className="font-mono-num text-[11px] text-[var(--pc-text-muted)]">
+                  Walls: {analysis.summary.wallsPlaced[0]} / {analysis.summary.wallsPlaced[1]}
+                </span>
+              )}
             </div>
             <div className="max-h-72 space-y-1 overflow-y-auto pr-1">
-              {analysis.plies.length === 0 ? (
+              {isFourPlayer ? (
+                replay.moves.length === 0 ? (
+                  <p className="py-4 text-center text-xs text-[var(--pc-text-muted)]">No moves recorded in this match.</p>
+                ) : (
+                  replay.moves.map((m) => (
+                    <button
+                      key={m.ply}
+                      type="button"
+                      onClick={() => {
+                        setPlaying(false);
+                        setPlyIndex(m.ply);
+                      }}
+                      className={`flex w-full items-center justify-between rounded-xl px-3 py-1.5 text-left text-xs transition ${
+                        plyIndex === m.ply
+                          ? 'bg-[#8B5CF6]/20 text-[var(--pc-text)] ring-1 ring-[#8B5CF6]/40'
+                          : 'hover:bg-[var(--pc-elevated)] text-[var(--pc-text-muted)]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono-num w-6 text-[11px] opacity-70">{m.ply}.</span>
+                        <span
+                          className="h-2 w-2 rounded-full"
+                          style={{ backgroundColor: fourSeatColors[m.playerId] ?? '#8B5CF6' }}
+                        />
+                        <span className="font-mono-num font-bold text-[var(--pc-text)]">{m.notation}</span>
+                      </div>
+                      <span className="text-[10px] text-[var(--pc-text-muted)]">
+                        {replay.players[m.playerId]?.display_name}
+                      </span>
+                    </button>
+                  ))
+                )
+              ) : !analysis || analysis.plies.length === 0 ? (
                 <p className="py-4 text-center text-xs text-[var(--pc-text-muted)]">No moves recorded in this match.</p>
               ) : (
                 analysis.plies.map((p) => {

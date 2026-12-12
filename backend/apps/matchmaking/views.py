@@ -40,7 +40,11 @@ class QueueJoinView(APIView):
     throttle_scope = "matchmaking"
 
     def post(self, request):
+        from apps.accounts.models import PlayerBlock
+
         profile = get_or_create_profile(request.user)
+        if profile.is_suspended and not request.user.is_superuser:
+            return Response({"error": "Your account is currently suspended."}, status=status.HTTP_403_FORBIDDEN)
         profile.touch_online()
 
         mode = str(request.data.get("mode", "quick"))
@@ -63,6 +67,11 @@ class QueueJoinView(APIView):
             return Response({"error": "Invalid time control."}, status=status.HTTP_400_BAD_REQUEST)
 
         stale_cutoff = timezone.now() - timedelta(minutes=3)
+        blocked_ids = set(
+            PlayerBlock.objects.filter(blocker=request.user).values_list("blocked_id", flat=True)
+        ) | set(
+            PlayerBlock.objects.filter(blocked=request.user).values_list("blocker_id", flat=True)
+        )
 
         def _join() -> MatchmakingTicket:
             with transaction.atomic():
@@ -85,6 +94,7 @@ class QueueJoinView(APIView):
                         increment_sec=increment_sec,
                     )
                     .exclude(user=request.user)
+                    .exclude(user_id__in=blocked_ids)
                     .select_related("user")
                     .order_by("created_at")
                 )

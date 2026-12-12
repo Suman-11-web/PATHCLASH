@@ -151,23 +151,31 @@ function chooseBeginnerMove(state: GameState): MoveAction {
   const currentPlayer = state.players[state.currentPlayerIndex];
   const { horizontal, vertical } = buildWallLookup(state.walls, state.boardSize);
 
-  // 75% chance to take a forward-ish pawn move, 25% chance to pick a random legal move or wall
-  if (legalPawns.length > 0 && (Math.random() < 0.78 || currentPlayer.wallsRemaining === 0)) {
-    const sorted = [...legalPawns].sort(
-      (a, b) =>
-        shortestPathDistance(a, currentPlayer.goalEdge, state.boardSize, horizontal, vertical) -
-        shortestPathDistance(b, currentPlayer.goalEdge, state.boardSize, horizontal, vertical)
-    );
-    const pickIdx = Math.random() < 0.6 ? 0 : Math.floor(Math.random() * sorted.length);
+  const sorted = [...legalPawns].sort(
+    (a, b) =>
+      shortestPathDistance(a, currentPlayer.goalEdge, state.boardSize, horizontal, vertical) -
+      shortestPathDistance(b, currentPlayer.goalEdge, state.boardSize, horizontal, vertical)
+  );
+
+  if (
+    sorted.length > 0 &&
+    shortestPathDistance(sorted[0], currentPlayer.goalEdge, state.boardSize, horizontal, vertical) === 0
+  ) {
+    return { type: 'pawn', to: sorted[0] };
+  }
+
+  // 84% chance to take a reasonable pawn move without becoming frustratingly hard
+  if (sorted.length > 0 && (Math.random() < 0.84 || currentPlayer.wallsRemaining === 0)) {
+    const pickIdx = Math.random() < 0.65 ? 0 : Math.floor(Math.random() * sorted.length);
     return { type: 'pawn', to: sorted[pickIdx] };
   }
 
-  const candidates = generateCandidateMoves(state, 6);
+  const candidates = generateCandidateMoves(state, 4);
   const walls = candidates.filter((m) => m.type === 'wall');
-  if (walls.length > 0 && Math.random() < 0.5) {
+  if (walls.length > 0) {
     return walls[Math.floor(Math.random() * walls.length)];
   }
-  return { type: 'pawn', to: legalPawns[Math.floor(Math.random() * legalPawns.length)] };
+  return { type: 'pawn', to: sorted[0] };
 }
 
 function chooseCasualMove(state: GameState): { move: MoveAction; score: number } {
@@ -182,28 +190,31 @@ function chooseCasualMove(state: GameState): { move: MoveAction; score: number }
     vertical
   );
 
-  const opp = state.players.find((p) => p.id !== currentId);
-  const oppDist = opp
-    ? shortestPathDistance(opp.position, opp.goalEdge, state.boardSize, horizontal, vertical)
-    : Infinity;
+  let oppDist = Infinity;
+  for (const p of state.players) {
+    if (p.id === currentId || p.eliminated) continue;
+    const d = shortestPathDistance(p.position, p.goalEdge, state.boardSize, horizontal, vertical);
+    if (d !== -1 && d < oppDist) oppDist = d;
+  }
 
   const candidates = generateCandidateMoves(state, 8);
-  // If opponent is closer and we have walls, consider the top wall if it creates >= 2 step swing
+  const bestPawn = candidates.find((m) => m.type === 'pawn')!;
+  if (myDist <= 1) {
+    return { move: bestPawn, score: evaluateState(applyMove(state, bestPawn, 0), currentId) };
+  }
+
   if (oppDist <= myDist && currentPlayer.wallsRemaining > 0) {
     const bestWall = candidates.find((m) => m.type === 'wall');
     if (bestWall) {
       const nextState = applyMove(state, bestWall, 0);
       const score = evaluateState(nextState, currentId);
-      const pawnMove = candidates.find((m) => m.type === 'pawn')!;
-      const pawnScore = evaluateState(applyMove(state, pawnMove, 0), currentId);
-      if (score > pawnScore + 4) {
+      const pawnScore = evaluateState(applyMove(state, bestPawn, 0), currentId);
+      if (score > pawnScore + 5) {
         return { move: bestWall, score };
       }
     }
   }
 
-  // Otherwise follow shortest path
-  const bestPawn = candidates.find((m) => m.type === 'pawn')!;
   return { move: bestPawn, score: evaluateState(applyMove(state, bestPawn, 0), currentId) };
 }
 

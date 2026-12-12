@@ -1,0 +1,35 @@
+from django.urls import path
+from .views import (
+    AdminAnnouncementDetailView,
+    AdminAnnouncementsView,
+    AdminAuditLogsView,
+    AdminConfigView,
+    AdminMatchesAndRoomsView,
+    AdminOverviewView,
+    AdminPuzzlesView,
+    AdminReportResolveView,
+    AdminReportsView,
+    AdminSeasonsView,
+    AdminTerminateMatchView,
+    AdminTournamentsView,
+    AdminUserModerateView,
+    AdminUsersView,
+)
+
+urlpatterns = [
+    path("overview/", AdminOverviewView.as_view(), name="admin-overview"),
+    path("users/", AdminUsersView.as_view(), name="admin-users"),
+    path("users/<int:user_id>/moderate/", AdminUserModerateView.as_view(), name="admin-user-moderate"),
+    path("matches/", AdminMatchesAndRoomsView.as_view(), name="admin-matches-rooms"),
+    path("matches/<uuid:match_id>/terminate/", AdminTerminateMatchView.as_view(), name="admin-match-terminate"),
+    path("reports/", AdminReportsView.as_view(), name="admin-reports"),
+    path("reports/<int:report_id>/resolve/", AdminReportResolveView.as_view(), name="admin-report-resolve"),
+    path("announcements/", AdminAnnouncementsView.as_view(), name="admin-announcements"),
+    path("announcements/<int:ann_id>/", AdminAnnouncementDetailView.as_view(), name="admin-announcement-detail"),
+    path("config/", AdminConfigView.as_view(), name="admin-config"),
+    path("seasons/", AdminSeasonsView.as_view(), name="admin-seasons"),
+    path("puzzles/", AdminPuzzlesView.as_view(), name="admin-puzzles"),
+    path("tournaments/", AdminTournamentsView.as_view(), name="admin-tournaments"),
+    path("tournaments/<uuid:tournament_id>/close/", AdminTournamentsView.as_view(), name="admin-tournament-close"),
+    path("audit-logs/", AdminAuditLogsView.as_view(), name="admin-audit-logs"),
+]

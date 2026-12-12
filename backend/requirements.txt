@@ -1,6 +1,8 @@
-Django>=5.1,<6.0
-djangorestframework>=3.15,<4.0
-django-cors-headers>=4.6,<5.0
-whitenoise>=6.8,<7.0
-# Optional PostgreSQL driver for production (uncomment when using Postgres):
-# psycopg[binary]>=3.2,<4.0
+# Pinned production WSGI dependencies for PythonAnywhere (no Redis, WebSockets, or Celery required)
+Django==5.2.20
+djangorestframework==3.18.3
+django-cors-headers==4.9.0
+whitenoise==6.12.0
+
+# Optional PostgreSQL driver (uncomment only if switching PATHCLASH_DB_ENGINE=postgresql)
+# psycopg[binary]==3.2.6
