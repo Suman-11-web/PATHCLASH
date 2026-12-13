@@ -2,18 +2,15 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   ArrowLeft,
-  Check,
   ChevronDown,
   ChevronUp,
   Compass,
   Flag,
   Handshake,
+  History,
   Maximize2,
   Minimize2,
-  Minus,
   MoreHorizontal,
-  Move,
-  RotateCw,
   Settings,
   Trophy,
   Undo2,
@@ -23,6 +20,7 @@ import {
 } from 'lucide-react';
 import { createInitialState, getAllShortestDistances } from '../game-engine';
 import type { WallAnchor } from '../game-engine/boardGeometry';
+import type { WallOrientation } from '../game-engine/types';
 import { FloatingWallGhost } from '../components/FloatingWallGhost';
 import { GameBoard } from '../components/GameBoard';
 import { MatchResultModal, type MatchResultParticipant } from '../components/MatchResultModal';
@@ -59,7 +57,6 @@ export const MatchPage: React.FC<MatchPageProps> = ({
     setInputMode,
     setPendingWall,
     submitMove,
-    confirmPendingWall,
     undo,
     resign,
     draw,
@@ -81,7 +78,8 @@ export const MatchPage: React.FC<MatchPageProps> = ({
   } = useSettingsStore();
 
   const [focusMode, setFocusMode] = useState(false);
-  const [historyOpen, setHistoryOpen] = useState(true);
+  const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
+  const [desktopHistoryOpen, setDesktopHistoryOpen] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [confirmResignOpen, setConfirmResignOpen] = useState(false);
   const [resultModalOpen, setResultModalOpen] = useState(false);
@@ -98,21 +96,35 @@ export const MatchPage: React.FC<MatchPageProps> = ({
   ];
   const isFourPlayer = game.players.length === 4;
   const hasClock = setup.timeControl.initialSeconds > 0;
+  const isFinished = game.status === 'finished';
 
-  const { externalWallDrag, startWallDrag } = useInventoryWallDrag(
-    inputMode === 'wall_H' ? 'H' : inputMode === 'wall_V' ? 'V' : null
+  const currentPlayer = game.players[game.currentPlayerIndex];
+  const currentPlayerColor = seatColors[game.currentPlayerIndex] ?? theme.p1Color;
+  const canPlaceWall =
+    game.status === 'playing' && !isAIThinking && (currentPlayer?.wallsRemaining ?? 0) > 0;
+
+  const handleTapWallControl = useCallback(
+    (orientation: WallOrientation) => {
+      if (!canPlaceWall) return;
+      const targetMode = orientation === 'H' ? 'wall_H' : 'wall_V';
+      setInputMode(inputMode === targetMode ? 'pawn' : targetMode);
+    },
+    [canPlaceWall, inputMode, setInputMode]
   );
 
+  const { externalWallDrag, startWallDrag } = useInventoryWallDrag({
+    defaultOrientation: inputMode === 'wall_H' ? 'H' : inputMode === 'wall_V' ? 'V' : null,
+    disabled: !canPlaceWall,
+    onTapOrientation: handleTapWallControl,
+  });
+
+  // Immediate commit on drag release — ZERO confirmation panel
   const handleExternalWallDrop = useCallback(
-    (wall: WallAnchor | null, isTouch: boolean) => {
+    (wall: WallAnchor | null) => {
       if (!wall) return;
-      if (isTouch) {
-        setPendingWall(wall);
-      } else {
-        submitMove({ type: 'wall', wall });
-      }
+      submitMove({ type: 'wall', wall });
     },
-    [setPendingWall, submitMove]
+    [submitMove]
   );
 
   const toggleFullscreen = () => {
@@ -141,7 +153,7 @@ export const MatchPage: React.FC<MatchPageProps> = ({
   // Auto-dismiss error toast
   useEffect(() => {
     if (!errorToast) return;
-    const t = window.setTimeout(() => clearError(), 3200);
+    const t = window.setTimeout(() => clearError(), 2800);
     return () => window.clearTimeout(t);
   }, [errorToast, errorNonce, clearError]);
 
@@ -165,7 +177,6 @@ export const MatchPage: React.FC<MatchPageProps> = ({
     return pairs;
   }, [game.moveHistory]);
 
-  const isFinished = game.status === 'finished';
   const finishKey = `${startedAtMs}:${finishedAtMs ?? ''}`;
 
   // Automatically open MatchResultModal strictly once per completed local match
@@ -252,56 +263,79 @@ export const MatchPage: React.FC<MatchPageProps> = ({
         ? '4-Player Local Arena'
         : 'Local 2-Player';
 
-  const currentPlayer = game.players[game.currentPlayerIndex];
-  const canPlaceWall =
-    game.status === 'playing' && !isAIThinking && (currentPlayer?.wallsRemaining ?? 0) > 0;
   const winner = game.winnerId !== null ? game.players[game.winnerId] : null;
   const activeClockMs = clocksMs[game.currentPlayerIndex] ?? 0;
-  const isLowTime = hasClock && game.status === 'playing' && game.ply > 0 && activeClockMs > 0 && activeClockMs <= 30_000;
+  const isLowTime =
+    hasClock &&
+    game.status === 'playing' &&
+    game.ply > 0 &&
+    activeClockMs > 0 &&
+    activeClockMs <= 30_000;
 
-  return (
-    <div className="mx-auto flex min-h-[calc(100dvh-1rem)] w-full max-w-[1360px] flex-col justify-center gap-3 overflow-x-clip px-2.5 py-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-5 lg:flex-row lg:items-center lg:gap-6 lg:py-4">
-      {/* Center Gameplay Stage */}
-      <div className="flex flex-1 flex-col items-center justify-center gap-2">
-        {/* Live Match Feedback Pill (Turn / Thinking / Low Time / Result) */}
-        <div
-          data-testid="match-status-pill"
-          className={`hidden w-full max-w-[min(680px,100%)] items-center justify-between rounded-lg border px-3 py-1.5 text-xs font-semibold lg:flex ${
-            game.status === 'finished'
-              ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-200'
-              : isLowTime
-                ? 'border-amber-500/50 bg-amber-500/15 text-amber-200'
-                : 'border-[var(--pc-border)] bg-[var(--pc-surface)]/80 text-[var(--pc-text-muted)]'
+  const statusText = isFinished
+    ? 'Match Complete'
+    : isAIThinking
+      ? `${currentPlayer?.name ?? 'PathBot'} thinking…`
+      : inputMode === 'wall_H'
+        ? 'Horizontal wall · tap gap'
+        : inputMode === 'wall_V'
+          ? 'Vertical wall · tap gap'
+          : isLowTime
+            ? `Low Time · ${currentPlayer?.name}'s Turn`
+            : `${currentPlayer?.name}'s Turn`;
+
+  const renderWallControls = (compact = false) => (
+    <div className="space-y-1.5" data-testid={compact ? 'mobile-wall-controls' : 'desktop-wall-controls'}>
+      <div className="grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          data-testid={compact ? 'wall-control-h' : 'desktop-wall-control-h'}
+          disabled={!canPlaceWall}
+          onPointerDown={(e) => startWallDrag(e, 'H')}
+          aria-pressed={inputMode === 'wall_H'}
+          title="Tap to select or drag onto board (Shortcut: H)"
+          className={`flex touch-none select-none cursor-grab items-center justify-center gap-2.5 rounded-xl border px-3 py-2.5 text-xs font-semibold transition active:cursor-grabbing disabled:cursor-not-allowed disabled:opacity-40 ${
+            inputMode === 'wall_H'
+              ? 'border-[#22D3EE] bg-[#22D3EE]/18 text-[var(--pc-text)] shadow-[0_0_16px_rgba(34,211,238,0.2)]'
+              : 'border-[var(--pc-border)] bg-[var(--pc-surface)] text-[var(--pc-text)] hover:border-[#22D3EE]/50 hover:bg-[var(--pc-elevated)]'
           }`}
         >
-          <span className="inline-flex items-center gap-2">
-            <span
-              className={`h-2 w-2 rounded-full ${
-                game.status === 'finished'
-                  ? 'bg-emerald-400'
-                  : isLowTime
-                    ? 'bg-amber-400'
-                    : isAIThinking && !noMotion
-                      ? 'animate-pulse bg-[#22D3EE]'
-                      : 'bg-[#8B5CF6]'
-              }`}
-            />
-            <span data-testid="desktop-turn-status" className="text-[var(--pc-text)]">
-              {isFinished
-                ? 'Match Complete'
-                : isAIThinking
-                  ? `${currentPlayer?.name ?? 'PathBot'} thinking…`
-                  : isLowTime
-                    ? `Low Time · ${currentPlayer?.name}'s Turn`
-                    : `${currentPlayer?.name}'s Turn`}
-            </span>
-          </span>
-          <span className="font-mono-num text-[11px]">
-            {setup.boardSize}×{setup.boardSize} · {setup.timeControl.label} · Ply {game.ply}
-          </span>
-        </div>
-        {/* Mobile Compact Top Bar */}
-        <div className="flex w-full max-w-[min(640px,100%)] items-center justify-between lg:hidden">
+          <span
+            className="inline-block h-1.5 w-7 shrink-0 rounded-full"
+            style={{ backgroundColor: inputMode === 'wall_H' ? '#22D3EE' : currentPlayerColor }}
+          />
+          <span>Horizontal</span>
+        </button>
+
+        <button
+          type="button"
+          data-testid={compact ? 'wall-control-v' : 'desktop-wall-control-v'}
+          disabled={!canPlaceWall}
+          onPointerDown={(e) => startWallDrag(e, 'V')}
+          aria-pressed={inputMode === 'wall_V'}
+          title="Tap to select or drag onto board (Shortcut: V)"
+          className={`flex touch-none select-none cursor-grab items-center justify-center gap-2.5 rounded-xl border px-3 py-2.5 text-xs font-semibold transition active:cursor-grabbing disabled:cursor-not-allowed disabled:opacity-40 ${
+            inputMode === 'wall_V'
+              ? 'border-[#22D3EE] bg-[#22D3EE]/18 text-[var(--pc-text)] shadow-[0_0_16px_rgba(34,211,238,0.2)]'
+              : 'border-[var(--pc-border)] bg-[var(--pc-surface)] text-[var(--pc-text)] hover:border-[#22D3EE]/50 hover:bg-[var(--pc-elevated)]'
+          }`}
+        >
+          <span
+            className="inline-block h-5 w-1.5 shrink-0 rounded-full"
+            style={{ backgroundColor: inputMode === 'wall_V' ? '#22D3EE' : currentPlayerColor }}
+          />
+          <span>Vertical</span>
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="mx-auto flex min-h-dvh w-full max-w-[1280px] flex-col justify-center gap-2 overflow-x-clip px-2.5 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-4 lg:flex-row lg:items-center lg:gap-6 lg:py-3">
+      {/* Center Gameplay Stage */}
+      <div className="flex flex-1 flex-col items-center justify-center gap-2">
+        {/* Mobile Minimal Header */}
+        <div className="flex w-full max-w-[min(560px,100%)] items-center justify-between lg:hidden">
           <button
             type="button"
             onClick={onBackToLobby}
@@ -312,13 +346,15 @@ export const MatchPage: React.FC<MatchPageProps> = ({
           </button>
           <span
             data-testid="mobile-turn-status"
-            className={`text-xs font-semibold ${
-              isFinished ? 'text-emerald-300' : 'text-[var(--pc-text-muted)]'
+            className={`truncate px-2 text-xs font-semibold ${
+              isFinished
+                ? 'text-emerald-400'
+                : inputMode !== 'pawn'
+                  ? 'text-[#22D3EE]'
+                  : 'text-[var(--pc-text-muted)]'
             }`}
           >
-            {isFinished
-              ? 'Match Complete'
-              : `${setup.boardSize}×${setup.boardSize} · ${setup.timeControl.label}`}
+            {statusText}
           </span>
           <div className="flex items-center gap-1">
             <button
@@ -327,7 +363,7 @@ export const MatchPage: React.FC<MatchPageProps> = ({
               aria-label={soundEnabled ? 'Mute sound' : 'Unmute sound'}
               className="rounded-lg border border-[var(--pc-border)] bg-[var(--pc-surface)] p-1.5 text-[var(--pc-text-muted)]"
             >
-              {soundEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+              {soundEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
             </button>
             <button
               type="button"
@@ -336,25 +372,14 @@ export const MatchPage: React.FC<MatchPageProps> = ({
               aria-label="Match options"
               className="rounded-lg border border-[var(--pc-border)] bg-[var(--pc-surface)] p-1.5 text-[var(--pc-text-muted)]"
             >
-              <MoreHorizontal className="h-4 w-4" />
+              <MoreHorizontal className="h-3.5 w-3.5" />
             </button>
           </div>
         </div>
 
-        {/* Mobile Collapsible Options Menu */}
+        {/* Mobile More Drawer */}
         {mobileMenuOpen && (
-          <div className="grid w-full max-w-[min(640px,100%)] grid-cols-2 gap-1.5 rounded-xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-2.5 lg:hidden">
-            <button
-              type="button"
-              disabled={game.moveHistory.length === 0 || isFinished}
-              onClick={() => {
-                undo();
-                setMobileMenuOpen(false);
-              }}
-              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--pc-border)] bg-[var(--pc-elevated)] py-2 text-xs font-semibold text-[var(--pc-text)] disabled:opacity-40"
-            >
-              <Undo2 className="h-3.5 w-3.5" /> Undo
-            </button>
+          <div className="grid w-full max-w-[min(560px,100%)] grid-cols-2 gap-1.5 rounded-xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-2 lg:hidden">
             <button
               type="button"
               disabled={game.status !== 'playing'}
@@ -364,17 +389,7 @@ export const MatchPage: React.FC<MatchPageProps> = ({
               }}
               className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--pc-border)] bg-[var(--pc-elevated)] py-2 text-xs font-semibold text-[var(--pc-text)] disabled:opacity-40"
             >
-              <Handshake className="h-3.5 w-3.5" /> Draw
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setShowShortestPath(!showShortestPath);
-                setMobileMenuOpen(false);
-              }}
-              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--pc-border)] bg-[var(--pc-elevated)] py-2 text-xs font-semibold text-[var(--pc-text)]"
-            >
-              <Compass className="h-3.5 w-3.5" /> {showShortestPath ? 'Hide Paths' : 'Show Paths'}
+              <Handshake className="h-3.5 w-3.5" /> Agree Draw
             </button>
             <button
               type="button"
@@ -386,24 +401,16 @@ export const MatchPage: React.FC<MatchPageProps> = ({
             >
               <Settings className="h-3.5 w-3.5" /> Board Studio
             </button>
-            <button
-              type="button"
-              disabled={game.status !== 'playing'}
-              onClick={() => {
-                setMobileMenuOpen(false);
-                setConfirmResignOpen(true);
-              }}
-              className="col-span-2 inline-flex items-center justify-center gap-1.5 rounded-lg border border-red-500/30 bg-red-500/10 py-2 text-xs font-semibold text-red-300 disabled:opacity-40"
-            >
-              <Flag className="h-3.5 w-3.5" /> Resign Match
-            </button>
           </div>
         )}
 
-        {/* Mobile Top Player Card(s) */}
-        {isFourPlayer ? (
-          <div className="grid w-full max-w-[min(640px,100%)] grid-cols-2 gap-1.5 lg:hidden">
-            {game.players.map((pl, idx) => (
+        {/* Mobile Compact Side-by-Side Player Cards ABOVE Board (2-col for 2P, 2x2 for 4P) */}
+        <div
+          className="grid w-full max-w-[min(560px,100%)] grid-cols-2 gap-1.5 lg:hidden"
+          data-testid="mobile-player-cards"
+        >
+          {isFourPlayer ? (
+            game.players.map((pl, idx) => (
               <PlayerCard
                 key={pl.id}
                 player={pl}
@@ -417,44 +424,51 @@ export const MatchPage: React.FC<MatchPageProps> = ({
                   showShortestPath || game.status === 'finished' ? distances[idx] : undefined
                 }
                 color={seatColors[idx] ?? theme.p1Color}
-                canDragWall={
-                  game.status === 'playing' &&
-                  !isAIThinking &&
-                  game.currentPlayerIndex === idx &&
-                  !pl.isAI
-                }
-                onStartWallDrag={startWallDrag}
                 compact
               />
-            ))}
-          </div>
-        ) : (
-          <div className="w-full max-w-[min(640px,100%)] lg:hidden">
-            <PlayerCard
-              player={game.players[topPlayerIdx]}
-              maxWalls={setup.wallsPerPlayer}
-              isActive={game.status === 'playing' && game.currentPlayerIndex === topPlayerIdx}
-              isWinner={game.winnerId === topPlayerIdx}
-              isThinking={isAIThinking && topPlayerIdx === 1}
-              clockMs={clocksMs[topPlayerIdx] ?? 0}
-              hasClock={hasClock}
-              shortestDistance={
-                showShortestPath || game.status === 'finished' ? distances[topPlayerIdx] : undefined
-              }
-              color={seatColors[topPlayerIdx] ?? theme.p1Color}
-              compact
-            />
-          </div>
-        )}
+            ))
+          ) : (
+            <>
+              <PlayerCard
+                player={game.players[bottomPlayerIdx]}
+                maxWalls={setup.wallsPerPlayer}
+                isActive={game.status === 'playing' && game.currentPlayerIndex === bottomPlayerIdx}
+                isWinner={game.winnerId === bottomPlayerIdx}
+                isThinking={isAIThinking && bottomPlayerIdx === 1}
+                clockMs={clocksMs[bottomPlayerIdx] ?? 0}
+                hasClock={hasClock}
+                shortestDistance={
+                  showShortestPath || game.status === 'finished' ? distances[bottomPlayerIdx] : undefined
+                }
+                color={seatColors[bottomPlayerIdx] ?? theme.p1Color}
+                compact
+              />
+              <PlayerCard
+                player={game.players[topPlayerIdx]}
+                maxWalls={setup.wallsPerPlayer}
+                isActive={game.status === 'playing' && game.currentPlayerIndex === topPlayerIdx}
+                isWinner={game.winnerId === topPlayerIdx}
+                isThinking={isAIThinking && topPlayerIdx === 1}
+                clockMs={clocksMs[topPlayerIdx] ?? 0}
+                hasClock={hasClock}
+                shortestDistance={
+                  showShortestPath || game.status === 'finished' ? distances[topPlayerIdx] : undefined
+                }
+                color={seatColors[topPlayerIdx] ?? theme.p1Color}
+                compact
+              />
+            </>
+          )}
+        </div>
 
         {/* Invalid Move Toast */}
         {errorToast && (
           <div
             role="alert"
-            className="flex w-full max-w-[min(680px,100%)] items-center justify-between gap-2 rounded-xl border border-red-500/40 bg-red-500/15 px-3.5 py-2 text-xs font-medium text-red-200"
+            className="flex w-full max-w-[min(680px,100%)] items-center justify-between gap-2 rounded-xl border border-red-500/40 bg-red-500/15 px-3 py-1.5 text-xs font-medium text-red-200"
           >
             <span className="flex items-center gap-2">
-              <AlertCircle className="h-4 w-4 shrink-0 text-red-400" />
+              <AlertCircle className="h-3.5 w-3.5 shrink-0 text-red-400" />
               {errorToast}
             </span>
             <button type="button" onClick={clearError} className="opacity-70 hover:opacity-100">
@@ -467,13 +481,11 @@ export const MatchPage: React.FC<MatchPageProps> = ({
         {isFinished && !resultModalOpen && (
           <div
             data-testid="match-complete-banner"
-            className="flex w-full max-w-[min(680px,100%)] items-center justify-between gap-2 rounded-xl border border-amber-400/35 bg-amber-500/10 px-3.5 py-2"
+            className="flex w-full max-w-[min(680px,100%)] items-center justify-between gap-2 rounded-xl border border-amber-400/35 bg-amber-500/10 px-3 py-1.5"
           >
             <div className="flex items-center gap-2 text-xs font-semibold text-amber-200">
-              <Trophy className="h-4 w-4 shrink-0 text-amber-300" />
-              <span>
-                Match Complete{winner ? ` · ${winner.name} wins` : ' · Draw'}
-              </span>
+              <Trophy className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+              <span>Match Complete{winner ? ` · ${winner.name} wins` : ' · Draw'}</span>
             </div>
             <button
               type="button"
@@ -482,7 +494,7 @@ export const MatchPage: React.FC<MatchPageProps> = ({
                 setResultPlayCelebration(false);
                 setResultModalOpen(true);
               }}
-              className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950 transition hover:bg-amber-400"
+              className="rounded-lg bg-amber-500 px-3 py-1 text-xs font-bold text-slate-950 transition hover:bg-amber-400"
             >
               View Results
             </button>
@@ -506,120 +518,41 @@ export const MatchPage: React.FC<MatchPageProps> = ({
           onExternalWallDrop={handleExternalWallDrop}
           className={
             focusMode
-              ? 'max-w-[min(780px,calc(100dvh-96px))]'
-              : 'max-w-[min(680px,calc(100dvh-130px))] lg:max-w-[min(700px,calc(100dvh-96px))]'
+              ? 'max-w-[min(800px,calc(100dvh-48px))]'
+              : 'max-w-[min(560px,calc(100dvh-235px))] lg:max-w-[min(720px,calc(100dvh-56px))]'
           }
         />
 
-        {/* Staged Wall Confirmation Bar (Rotate / Cancel / Confirm) */}
-        {pendingWall && game.status === 'playing' && (
-          <div
-            data-testid="wall-confirm-bar"
-            className="flex w-full max-w-[min(680px,100%)] flex-wrap items-center justify-between gap-2 rounded-xl border border-[#8B5CF6]/50 bg-[#8B5CF6]/15 px-3 py-2"
-          >
-            <span className="text-xs font-semibold text-[var(--pc-text)]">
-              {pendingWall.orientation === 'H' ? 'Horizontal' : 'Vertical'} Barricade
-            </span>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                data-testid="wall-rotate-btn"
-                onClick={() =>
-                  setPendingWall({
-                    ...pendingWall,
-                    orientation: pendingWall.orientation === 'H' ? 'V' : 'H',
-                  })
-                }
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--pc-border)] bg-[var(--pc-surface)] px-2.5 py-1 text-xs font-semibold text-[var(--pc-text)]"
-              >
-                <RotateCw className="h-3.5 w-3.5" /> Rotate
-              </button>
-              <button
-                type="button"
-                data-testid="wall-cancel-btn"
-                onClick={() => setPendingWall(null)}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--pc-border)] bg-[var(--pc-surface)] px-2.5 py-1 text-xs font-semibold text-[var(--pc-text-muted)]"
-              >
-                <X className="h-3.5 w-3.5" /> Cancel
-              </button>
-              <button
-                type="button"
-                data-testid="wall-confirm-btn"
-                onClick={confirmPendingWall}
-                className="inline-flex items-center gap-1 rounded-lg bg-[#8B5CF6] px-3 py-1 text-xs font-bold text-white hover:bg-[#7C3AED]"
-              >
-                <Check className="h-3.5 w-3.5" /> Confirm
-              </button>
-            </div>
-          </div>
-        )}
+        {/* Mobile Wall Controls + Compact Match Actions BELOW Board */}
+        <div className="w-full max-w-[min(560px,100%)] space-y-2 lg:hidden">
+          {renderWallControls(true)}
 
-        {/* Mobile Bottom Player Card + Primary Action Controls */}
-        <div className="w-full max-w-[min(640px,100%)] space-y-2 lg:hidden">
-          {!isFourPlayer && (
-            <PlayerCard
-              player={game.players[bottomPlayerIdx]}
-              maxWalls={setup.wallsPerPlayer}
-              isActive={game.status === 'playing' && game.currentPlayerIndex === bottomPlayerIdx}
-              isWinner={game.winnerId === bottomPlayerIdx}
-              isThinking={isAIThinking && bottomPlayerIdx === 1}
-              clockMs={clocksMs[bottomPlayerIdx] ?? 0}
-              hasClock={hasClock}
-              shortestDistance={
-                showShortestPath || game.status === 'finished' ? distances[bottomPlayerIdx] : undefined
-              }
-              color={seatColors[bottomPlayerIdx] ?? theme.p1Color}
-              canDragWall={
-                game.status === 'playing' &&
-                !isAIThinking &&
-                game.currentPlayerIndex === bottomPlayerIdx &&
-                !game.players[bottomPlayerIdx].isAI
-              }
-              onStartWallDrag={startWallDrag}
-              compact
-            />
-          )}
-
-          {/* Clean 3-button primary mobile bar + Results/Resign */}
           <div className="grid grid-cols-4 gap-1.5">
             <button
               type="button"
-              disabled={isFinished}
-              onClick={() => setInputMode('pawn')}
-              className={`flex flex-col items-center justify-center gap-0.5 rounded-xl border py-2 text-[11px] font-semibold transition disabled:opacity-40 ${
-                inputMode === 'pawn'
-                  ? 'border-[#8B5CF6] bg-[#8B5CF6]/20 text-[var(--pc-text)]'
-                  : 'border-[var(--pc-border)] bg-[var(--pc-surface)] text-[var(--pc-text-muted)]'
-              }`}
+              disabled={game.moveHistory.length === 0 || isFinished}
+              onClick={undo}
+              className="inline-flex items-center justify-center gap-1 rounded-lg border border-[var(--pc-border)] bg-[var(--pc-surface)] py-1.5 text-[11px] font-semibold text-[var(--pc-text)] disabled:opacity-40"
             >
-              <Move className="h-4 w-4" />
-              Move
+              <Undo2 className="h-3.5 w-3.5" /> Undo
             </button>
             <button
               type="button"
-              disabled={!canPlaceWall}
-              onClick={() => setInputMode(inputMode === 'wall_H' ? 'pawn' : 'wall_H')}
-              className={`flex flex-col items-center justify-center gap-0.5 rounded-xl border py-2 text-[11px] font-semibold transition disabled:opacity-40 ${
-                inputMode === 'wall_H'
-                  ? 'border-[#22D3EE] bg-[#22D3EE]/20 text-[var(--pc-text)]'
+              onClick={() => setShowShortestPath(!showShortestPath)}
+              className={`inline-flex items-center justify-center gap-1 rounded-lg border py-1.5 text-[11px] font-semibold ${
+                showShortestPath
+                  ? 'border-[#8B5CF6] bg-[#8B5CF6]/15 text-[#A78BFA]'
                   : 'border-[var(--pc-border)] bg-[var(--pc-surface)] text-[var(--pc-text-muted)]'
               }`}
             >
-              <Minus className="h-4 w-4" />
-              H-Wall
+              <Compass className="h-3.5 w-3.5" /> Hint
             </button>
             <button
               type="button"
-              disabled={!canPlaceWall}
-              onClick={() => setInputMode(inputMode === 'wall_V' ? 'pawn' : 'wall_V')}
-              className={`flex flex-col items-center justify-center gap-0.5 rounded-xl border py-2 text-[11px] font-semibold transition disabled:opacity-40 ${
-                inputMode === 'wall_V'
-                  ? 'border-[#22D3EE] bg-[#22D3EE]/20 text-[var(--pc-text)]'
-                  : 'border-[var(--pc-border)] bg-[var(--pc-surface)] text-[var(--pc-text-muted)]'
-              }`}
+              onClick={() => setMobileHistoryOpen((v) => !v)}
+              className="inline-flex items-center justify-center gap-1 rounded-lg border border-[var(--pc-border)] bg-[var(--pc-surface)] py-1.5 text-[11px] font-semibold text-[var(--pc-text-muted)]"
             >
-              <Minus className="h-4 w-4 rotate-90" />
-              V-Wall
+              <History className="h-3.5 w-3.5" /> Moves
             </button>
             <button
               type="button"
@@ -631,25 +564,47 @@ export const MatchPage: React.FC<MatchPageProps> = ({
                   setConfirmResignOpen(true);
                 }
               }}
-              className="flex flex-col items-center justify-center gap-0.5 rounded-xl border border-[var(--pc-border)] bg-[var(--pc-surface)] py-2 text-[11px] font-semibold text-[var(--pc-text-muted)]"
+              className="inline-flex items-center justify-center gap-1 rounded-lg border border-[var(--pc-border)] bg-[var(--pc-surface)] py-1.5 text-[11px] font-semibold text-[var(--pc-text-muted)]"
             >
               {isFinished ? (
                 <>
-                  <Trophy className="h-4 w-4 text-amber-300" />
-                  Results
+                  <Trophy className="h-3.5 w-3.5 text-amber-300" /> Results
                 </>
               ) : (
                 <>
-                  <Flag className="h-4 w-4 text-red-400" />
-                  Resign
+                  <Flag className="h-3.5 w-3.5 text-red-400" /> Resign
                 </>
               )}
             </button>
           </div>
+
+          {/* Optional Mobile Collapsible Move History */}
+          {mobileHistoryOpen && (
+            <div className="max-h-36 overflow-y-auto rounded-xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-2">
+              {game.moveHistory.length === 0 ? (
+                <p className="py-3 text-center text-xs text-[var(--pc-text-muted)]">
+                  No moves yet.
+                </p>
+              ) : (
+                <div className="space-y-1">
+                  {movePairs.map((pair) => (
+                    <div
+                      key={pair.turn}
+                      className="font-mono-num grid grid-cols-[2rem_1fr_1fr] items-center rounded px-2 py-0.5 text-xs odd:bg-[var(--pc-bg)]/50"
+                    >
+                      <span className="text-[var(--pc-text-muted)]">{pair.turn}.</span>
+                      <span className="font-semibold text-[var(--pc-text)]">{pair.p1 ?? ''}</span>
+                      <span className="font-semibold text-[#22D3EE]">{pair.p2 ?? ''}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Right Column: Desktop Match Control Panel (hidden in focus mode unless toggled back) */}
+      {/* Desktop Compact Side Match Panel */}
       {focusMode ? (
         <button
           type="button"
@@ -659,15 +614,15 @@ export const MatchPage: React.FC<MatchPageProps> = ({
           <Minimize2 className="h-3.5 w-3.5" /> Exit Focus
         </button>
       ) : (
-        <aside className="flex w-full flex-col gap-3 rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-4 lg:w-[348px] lg:shrink-0">
+        <aside className="hidden w-[336px] shrink-0 flex-col gap-3 rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-3.5 lg:flex">
           {/* Panel Top Header */}
-          <div className="hidden items-center justify-between border-b border-[var(--pc-border)] pb-3 lg:flex">
+          <div className="flex items-center justify-between border-b border-[var(--pc-border)] pb-2.5">
             <button
               type="button"
               onClick={onBackToLobby}
-              className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-sm font-medium text-[var(--pc-text-muted)] transition hover:bg-[var(--pc-elevated)] hover:text-[var(--pc-text)]"
+              className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-bold text-[var(--pc-text-muted)] transition hover:bg-[var(--pc-elevated)] hover:text-[var(--pc-text)]"
             >
-              <ArrowLeft className="h-4 w-4" />
+              <ArrowLeft className="h-3.5 w-3.5" />
               Lobby
             </button>
 
@@ -675,7 +630,7 @@ export const MatchPage: React.FC<MatchPageProps> = ({
               <button
                 type="button"
                 onClick={() => setShowShortestPath(!showShortestPath)}
-                title="Toggle shortest-path overlay"
+                title="Toggle shortest-path hint"
                 className={`rounded-lg p-1.5 transition ${
                   showShortestPath
                     ? 'bg-[#8B5CF6]/20 text-[#A78BFA]'
@@ -703,7 +658,7 @@ export const MatchPage: React.FC<MatchPageProps> = ({
               <button
                 type="button"
                 onClick={onOpenSettings}
-                title="Settings & Board Studio"
+                title="Board Studio"
                 className="rounded-lg p-1.5 text-[var(--pc-text-muted)] transition hover:bg-[var(--pc-elevated)] hover:text-[var(--pc-text)]"
               >
                 <Settings className="h-4 w-4" />
@@ -711,152 +666,89 @@ export const MatchPage: React.FC<MatchPageProps> = ({
             </div>
           </div>
 
-          {/* Desktop Player Cards */}
-          <div className="hidden space-y-2 lg:block" data-testid="match-player-cards">
+          {/* Concise Status Line */}
+          <div
+            data-testid="match-status-pill"
+            className="flex items-center justify-between rounded-lg border border-[var(--pc-border)] bg-[var(--pc-bg)]/60 px-2.5 py-1.5 text-xs font-semibold"
+          >
+            <span className="inline-flex items-center gap-2">
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  isFinished
+                    ? 'bg-emerald-400'
+                    : isLowTime
+                      ? 'bg-amber-400'
+                      : isAIThinking && !noMotion
+                        ? 'animate-pulse bg-[#22D3EE]'
+                        : 'bg-[#8B5CF6]'
+                }`}
+              />
+              <span data-testid="desktop-turn-status" className="text-[var(--pc-text)]">
+                {statusText}
+              </span>
+            </span>
+            <span className="font-mono-num text-[10px] text-[var(--pc-text-muted)]">
+              {setup.boardSize}×{setup.boardSize} · {setup.timeControl.label}
+            </span>
+          </div>
+
+          {/* Opponent Card (Top) or 4P Cards */}
+          <div className="space-y-2" data-testid="match-player-cards">
             {isFourPlayer ? (
-              game.players.map((pl, idx) => (
-                <PlayerCard
-                  key={pl.id}
-                  player={pl}
-                  maxWalls={setup.wallsPerPlayer}
-                  isActive={game.status === 'playing' && game.currentPlayerIndex === idx}
-                  isWinner={game.winnerId === idx}
-                  isThinking={isAIThinking && game.currentPlayerIndex === idx}
-                  clockMs={clocksMs[idx] ?? 0}
-                  hasClock={hasClock}
-                  shortestDistance={
-                    showShortestPath || game.status === 'finished' ? distances[idx] : undefined
-                  }
-                  color={seatColors[idx] ?? theme.p1Color}
-                  canDragWall={
-                    game.status === 'playing' &&
-                    !isAIThinking &&
-                    game.currentPlayerIndex === idx &&
-                    !pl.isAI
-                  }
-                  onStartWallDrag={startWallDrag}
-                  compact
-                />
-              ))
+              <div className="grid grid-cols-2 gap-1.5">
+                {game.players.map((pl, idx) => (
+                  <PlayerCard
+                    key={pl.id}
+                    player={pl}
+                    maxWalls={setup.wallsPerPlayer}
+                    isActive={game.status === 'playing' && game.currentPlayerIndex === idx}
+                    isWinner={game.winnerId === idx}
+                    isThinking={isAIThinking && game.currentPlayerIndex === idx}
+                    clockMs={clocksMs[idx] ?? 0}
+                    hasClock={hasClock}
+                    shortestDistance={
+                      showShortestPath || game.status === 'finished' ? distances[idx] : undefined
+                    }
+                    color={seatColors[idx] ?? theme.p1Color}
+                    compact
+                  />
+                ))}
+              </div>
             ) : (
-              <>
-                <PlayerCard
-                  player={game.players[topPlayerIdx]}
-                  maxWalls={setup.wallsPerPlayer}
-                  isActive={game.status === 'playing' && game.currentPlayerIndex === topPlayerIdx}
-                  isWinner={game.winnerId === topPlayerIdx}
-                  isThinking={isAIThinking && topPlayerIdx === 1}
-                  clockMs={clocksMs[topPlayerIdx] ?? 0}
-                  hasClock={hasClock}
-                  shortestDistance={
-                    showShortestPath || game.status === 'finished' ? distances[topPlayerIdx] : undefined
-                  }
-                  color={seatColors[topPlayerIdx] ?? theme.p1Color}
-                  canDragWall={
-                    game.status === 'playing' &&
-                    !isAIThinking &&
-                    game.currentPlayerIndex === topPlayerIdx &&
-                    !game.players[topPlayerIdx].isAI
-                  }
-                  onStartWallDrag={startWallDrag}
-                />
-                <PlayerCard
-                  player={game.players[bottomPlayerIdx]}
-                  maxWalls={setup.wallsPerPlayer}
-                  isActive={game.status === 'playing' && game.currentPlayerIndex === bottomPlayerIdx}
-                  isWinner={game.winnerId === bottomPlayerIdx}
-                  isThinking={isAIThinking && bottomPlayerIdx === 1}
-                  clockMs={clocksMs[bottomPlayerIdx] ?? 0}
-                  hasClock={hasClock}
-                  shortestDistance={
-                    showShortestPath || game.status === 'finished' ? distances[bottomPlayerIdx] : undefined
-                  }
-                  color={seatColors[bottomPlayerIdx] ?? theme.p1Color}
-                  canDragWall={
-                    game.status === 'playing' &&
-                    !isAIThinking &&
-                    game.currentPlayerIndex === bottomPlayerIdx &&
-                    !game.players[bottomPlayerIdx].isAI
-                  }
-                  onStartWallDrag={startWallDrag}
-                />
-              </>
+              <PlayerCard
+                player={game.players[topPlayerIdx]}
+                maxWalls={setup.wallsPerPlayer}
+                isActive={game.status === 'playing' && game.currentPlayerIndex === topPlayerIdx}
+                isWinner={game.winnerId === topPlayerIdx}
+                isThinking={isAIThinking && topPlayerIdx === 1}
+                clockMs={clocksMs[topPlayerIdx] ?? 0}
+                hasClock={hasClock}
+                shortestDistance={
+                  showShortestPath || game.status === 'finished' ? distances[topPlayerIdx] : undefined
+                }
+                color={seatColors[topPlayerIdx] ?? theme.p1Color}
+              />
             )}
           </div>
 
-          {/* Desktop Input Mode Switcher */}
-          <div className="hidden space-y-2 lg:block">
-            <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--pc-text-muted)]">
-              <span>Controls</span>
-              <span className="font-normal normal-case">H / V / R · Drag pawn or wall</span>
-            </div>
-            <div className="grid grid-cols-3 gap-1.5">
-              <button
-                type="button"
-                disabled={isFinished}
-                onClick={() => setInputMode('pawn')}
-                className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-xs font-semibold transition ${
-                  inputMode === 'pawn'
-                    ? 'border-[#8B5CF6] bg-[#8B5CF6]/20 text-[var(--pc-text)]'
-                    : 'border-[var(--pc-border)] bg-[var(--pc-elevated)]/60 text-[var(--pc-text-muted)] hover:text-[var(--pc-text)]'
-                }`}
-              >
-                <Move className="h-3.5 w-3.5" /> Move
-              </button>
-              <button
-                type="button"
-                disabled={!canPlaceWall}
-                onClick={() => setInputMode(inputMode === 'wall_H' ? 'pawn' : 'wall_H')}
-                className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-xs font-semibold transition disabled:opacity-40 ${
-                  inputMode === 'wall_H'
-                    ? 'border-[#22D3EE] bg-[#22D3EE]/20 text-[var(--pc-text)]'
-                    : 'border-[var(--pc-border)] bg-[var(--pc-elevated)]/60 text-[var(--pc-text-muted)] hover:text-[var(--pc-text)]'
-                }`}
-              >
-                <Minus className="h-3.5 w-3.5" /> H-Wall
-              </button>
-              <button
-                type="button"
-                disabled={!canPlaceWall}
-                onClick={() => setInputMode(inputMode === 'wall_V' ? 'pawn' : 'wall_V')}
-                className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-xs font-semibold transition disabled:opacity-40 ${
-                  inputMode === 'wall_V'
-                    ? 'border-[#22D3EE] bg-[#22D3EE]/20 text-[var(--pc-text)]'
-                    : 'border-[var(--pc-border)] bg-[var(--pc-elevated)]/60 text-[var(--pc-text-muted)] hover:text-[var(--pc-text)]'
-                }`}
-              >
-                <Minus className="h-3.5 w-3.5 rotate-90" /> V-Wall
-              </button>
-            </div>
-          </div>
-
-          {setup.mode === 'computer' && aiMeta && (
-            <div className="flex items-center justify-between rounded-lg border border-[var(--pc-border)] bg-[var(--pc-bg)]/50 px-3 py-1.5 text-[11px] text-[var(--pc-text-muted)]">
-              <span>PathBot</span>
-              <span className="font-mono-num">
-                depth {aiMeta.depth} · {aiMeta.nodes} nodes · {aiMeta.elapsedMs}ms
-              </span>
-            </div>
-          )}
-
-          {/* Collapsible Move History */}
+          {/* Scrollable Move History (Middle) */}
           <div className="flex flex-col">
             <button
               type="button"
-              onClick={() => setHistoryOpen((o) => !o)}
+              onClick={() => setDesktopHistoryOpen((o) => !o)}
               className="mb-1.5 flex w-full items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--pc-text-muted)] hover:text-[var(--pc-text)]"
             >
-              <span>Move History</span>
-              <span className="inline-flex items-center gap-1.5 font-mono-num">
+              <span>Moves</span>
+              <span className="inline-flex items-center gap-1 font-mono-num">
                 {game.ply} plies
-                {historyOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                {desktopHistoryOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
               </span>
             </button>
-            {historyOpen && (
-              <div className="h-36 overflow-y-auto rounded-xl border border-[var(--pc-border)] bg-[var(--pc-bg)]/50 p-2 lg:h-44">
+            {desktopHistoryOpen && (
+              <div className="h-44 overflow-y-auto rounded-xl border border-[var(--pc-border)] bg-[var(--pc-bg)]/50 p-2">
                 {game.moveHistory.length === 0 ? (
-                  <p className="py-5 text-center text-xs text-[var(--pc-text-muted)]">
-                    No moves yet. Click or drag your pawn, or hover between cells to place a wall.
+                  <p className="py-6 text-center text-xs text-[var(--pc-text-muted)]">
+                    Click or drag your pawn to move, or hover a gap / drag a wall below.
                   </p>
                 ) : isFourPlayer ? (
                   <div className="space-y-1">
@@ -897,13 +789,48 @@ export const MatchPage: React.FC<MatchPageProps> = ({
             )}
           </div>
 
-          {/* Desktop Bottom Controls */}
-          <div className="hidden grid-cols-3 gap-2 pt-1 lg:grid">
+          {setup.mode === 'computer' && aiMeta && (
+            <div className="flex items-center justify-between rounded-lg border border-[var(--pc-border)] bg-[var(--pc-bg)]/50 px-2.5 py-1 text-[10px] text-[var(--pc-text-muted)]">
+              <span>PathBot</span>
+              <span className="font-mono-num">
+                d{aiMeta.depth} · {aiMeta.nodes}n · {aiMeta.elapsedMs}ms
+              </span>
+            </div>
+          )}
+
+          {/* Local Player Card (Bottom, 2P) */}
+          {!isFourPlayer && (
+            <PlayerCard
+              player={game.players[bottomPlayerIdx]}
+              maxWalls={setup.wallsPerPlayer}
+              isActive={game.status === 'playing' && game.currentPlayerIndex === bottomPlayerIdx}
+              isWinner={game.winnerId === bottomPlayerIdx}
+              isThinking={isAIThinking && bottomPlayerIdx === 1}
+              clockMs={clocksMs[bottomPlayerIdx] ?? 0}
+              hasClock={hasClock}
+              shortestDistance={
+                showShortestPath || game.status === 'finished' ? distances[bottomPlayerIdx] : undefined
+              }
+              color={seatColors[bottomPlayerIdx] ?? theme.p1Color}
+            />
+          )}
+
+          {/* Only 2 Primary Wall Controls (Tap or Drag) */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-[var(--pc-text-muted)]">
+              <span>Place Wall (Tap or Drag)</span>
+              <span className="font-normal normal-case">H / V · R · Esc</span>
+            </div>
+            {renderWallControls(false)}
+          </div>
+
+          {/* Desktop Compact Match Actions */}
+          <div className="grid grid-cols-3 gap-1.5 pt-0.5">
             <button
               type="button"
               disabled={game.moveHistory.length === 0 || isFinished}
               onClick={undo}
-              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[var(--pc-border)] bg-[var(--pc-elevated)] px-3 py-2 text-xs font-semibold text-[var(--pc-text)] transition hover:border-[var(--pc-border-strong)] disabled:opacity-40"
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[var(--pc-border)] bg-[var(--pc-elevated)] px-2.5 py-2 text-xs font-semibold text-[var(--pc-text)] transition hover:border-[var(--pc-border-strong)] disabled:opacity-40"
             >
               <Undo2 className="h-3.5 w-3.5" /> Undo
             </button>
@@ -911,7 +838,7 @@ export const MatchPage: React.FC<MatchPageProps> = ({
               type="button"
               disabled={game.status !== 'playing'}
               onClick={draw}
-              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[var(--pc-border)] bg-[var(--pc-elevated)] px-3 py-2 text-xs font-semibold text-[var(--pc-text)] transition hover:border-[var(--pc-border-strong)] disabled:opacity-40"
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[var(--pc-border)] bg-[var(--pc-elevated)] px-2.5 py-2 text-xs font-semibold text-[var(--pc-text)] transition hover:border-[var(--pc-border-strong)] disabled:opacity-40"
             >
               <Handshake className="h-3.5 w-3.5" /> Draw
             </button>
@@ -919,7 +846,7 @@ export const MatchPage: React.FC<MatchPageProps> = ({
               type="button"
               disabled={game.status !== 'playing'}
               onClick={() => setConfirmResignOpen(true)}
-              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs font-semibold text-red-300 transition hover:bg-red-500/20 disabled:opacity-40"
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-red-500/30 bg-red-500/10 px-2.5 py-2 text-xs font-semibold text-red-300 transition hover:bg-red-500/20 disabled:opacity-40"
             >
               <Flag className="h-3.5 w-3.5" /> Resign
             </button>
@@ -927,10 +854,10 @@ export const MatchPage: React.FC<MatchPageProps> = ({
         </aside>
       )}
 
-      {/* Floating pointer-following barricade ghost during inventory drag */}
+      {/* Floating pointer-following barricade ghost during wall drag */}
       <FloatingWallGhost
         drag={externalWallDrag}
-        color={seatColors[game.currentPlayerIndex] ?? theme.p1Color}
+        color={currentPlayerColor}
       />
 
       {/* Resign Confirmation Dialog */}

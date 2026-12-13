@@ -31,6 +31,7 @@ import { MatchPage } from './pages/MatchPage';
 import { OnlineMatchPage } from './pages/OnlineMatchPage';
 import { RoomWaitingPage } from './pages/RoomWaitingPage';
 import type { InfoPageSlug } from './pages/InfoPage';
+import type { ProfileSectionTarget } from './pages/ProfilePage';
 import { api, type PublicStatusDTO, type ReplayBundleDTO } from './services/api';
 import { useAuthStore } from './stores/useAuthStore';
 import { useGameStore } from './stores/useGameStore';
@@ -85,6 +86,7 @@ export const App: React.FC = () => {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [nameModalOpen, setNameModalOpen] = useState(false);
   const [selectedProfileUsername, setSelectedProfileUsername] = useState<string | null>(null);
+  const [profileSection, setProfileSection] = useState<ProfileSectionTarget>('overview');
   const [selectedReplayMatchId, setSelectedReplayMatchId] = useState<string | null>(null);
   const [selectedLocalReplay, setSelectedLocalReplay] = useState<ReplayBundleDTO | null>(null);
   const [replayAutoAnalyze, setReplayAutoAnalyze] = useState<boolean>(true);
@@ -186,8 +188,9 @@ export const App: React.FC = () => {
     document.body.scrollTop = 0;
   }, [view, infoSlug]);
 
-  const openProfile = (username: string | null = null) => {
+  const openProfile = (username: string | null = null, section: ProfileSectionTarget = 'overview') => {
     setSelectedProfileUsername(username);
+    setProfileSection(section);
     setView('profile');
   };
 
@@ -275,7 +278,8 @@ export const App: React.FC = () => {
 
   return (
     <div className="flex min-h-dvh w-full bg-[var(--pc-bg)] text-[var(--pc-text)]">
-      {/* Desktop Sticky Collapsible Sidebar */}
+      {/* Desktop Sticky Collapsible Sidebar (hidden during active gameplay for distraction-free focus) */}
+      {!isInMatchView && (
       <aside
         data-testid="desktop-sidebar"
         className={`sticky top-0 hidden h-[100dvh] shrink-0 flex-col justify-between overflow-y-auto border-r border-[var(--pc-border)] bg-[var(--pc-surface)] transition-[width] duration-200 lg:flex ${
@@ -397,6 +401,7 @@ export const App: React.FC = () => {
           </button>
         </div>
       </aside>
+      )}
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
@@ -558,6 +563,7 @@ export const App: React.FC = () => {
             {view === 'profile' && (
               <ProfilePage
                 username={selectedProfileUsername}
+                initialSection={profileSection}
                 onOpenReplay={openReplay}
                 onOpenNameModal={() => setNameModalOpen(true)}
               />
@@ -654,7 +660,14 @@ export const App: React.FC = () => {
         onToggleTheme={toggleUITheme}
       />
 
-      <PlayerNameModal open={nameModalOpen} onClose={() => setNameModalOpen(false)} />
+      <PlayerNameModal
+        open={nameModalOpen}
+        onClose={() => setNameModalOpen(false)}
+        onNavigateProfile={() => openProfile(null, 'overview')}
+        onNavigateMatchHistory={() => openProfile(null, 'history')}
+        onNavigateAccountSettings={() => openProfile(null, 'settings')}
+        onNavigateChangePassword={() => openProfile(null, 'password')}
+      />
     </div>
   );
 };

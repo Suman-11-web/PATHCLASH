@@ -317,21 +317,21 @@ const GameBoardInner: React.FC<GameBoardProps> = ({
     [isInteractive, game.ply, noMotion, onMove]
   );
 
-  // Track external barricade drag from PlayerCard wall inventory
+  // Track external barricade drag from Horizontal/Vertical wall controls.
+  // Uses exact -40px CSS touch offset matching FloatingWallGhost for 1:1 visual-to-logical parity.
   const externalSnappedWall = useMemo<WallAnchor | null>(() => {
     if (!externalWallDrag?.active || !isInteractive || currentPlayerWalls <= 0 || !svgRef.current) {
       return null;
     }
     const isTouch = externalWallDrag.pointerType === 'touch';
+    const yOffsetCss = isTouch ? -40 : 0;
     const svgPt = clientToSvgPoint(
       svgRef.current,
       externalWallDrag.clientX,
-      externalWallDrag.clientY,
+      externalWallDrag.clientY + yOffsetCss,
       N
     );
-    // Float preview slightly above finger on touch so player sees exact wall placement
-    const adjustedY = isTouch ? svgPt.y - 34 : svgPt.y;
-    return snapSvgPointToWall(svgPt.x, adjustedY, N, rotated, externalWallDrag.orientation);
+    return snapSvgPointToWall(svgPt.x, svgPt.y, N, rotated, externalWallDrag.orientation);
   }, [externalWallDrag, isInteractive, currentPlayerWalls, N, rotated]);
 
   useEffect(() => {
@@ -341,12 +341,22 @@ const GameBoardInner: React.FC<GameBoardProps> = ({
     if (prevExternalActiveRef.current && !externalWallDrag?.active) {
       const dropped = lastExternalWallRef.current;
       lastExternalWallRef.current = null;
-      if (dropped && onExternalWallDrop && externalWallDrag && !externalWallDrag.cancelled) {
-        onExternalWallDrop(dropped, externalWallDrag.pointerType === 'touch');
+      if (dropped && externalWallDrag && !externalWallDrag.cancelled) {
+        const check = validateWallPlacement(game, dropped);
+        if (check.valid) {
+          if (onExternalWallDrop) {
+            onExternalWallDrop(dropped, false);
+          } else {
+            safeSubmitMove({ type: 'wall', wall: dropped });
+          }
+        } else {
+          // Release over invalid placement cancels safely without consuming wall or turn
+          triggerHaptic(15, !noMotion);
+        }
       }
     }
     prevExternalActiveRef.current = Boolean(externalWallDrag?.active);
-  }, [externalWallDrag, externalSnappedWall, onExternalWallDrop]);
+  }, [externalWallDrag, externalSnappedWall, onExternalWallDrop, game, safeSubmitMove, noMotion]);
 
   const legalPawnMoves = useMemo(
     () => (isInteractive ? getLegalPawnMoves(game) : []),
@@ -506,8 +516,9 @@ const GameBoardInner: React.FC<GameBoardProps> = ({
 
     // 2. Active touch wall drag (in wall_H / wall_V mode)
     if (touchWallDrag && e.pointerId === touchWallDrag.pointerId) {
-      const adjustedY = e.pointerType === 'touch' ? svgPt.y - 34 : svgPt.y;
-      const snapped = snapSvgPointToWall(svgPt.x, adjustedY, N, rotated, forcedOrientation);
+      const yOffsetCss = e.pointerType === 'touch' ? -40 : 0;
+      const adjustedPt = clientToSvgPoint(svgRef.current, e.clientX, e.clientY + yOffsetCss, N);
+      const snapped = snapSvgPointToWall(adjustedPt.x, adjustedPt.y, N, rotated, forcedOrientation);
       setTouchWallDrag({ pointerId: e.pointerId, wall: snapped });
       return;
     }
@@ -547,12 +558,19 @@ const GameBoardInner: React.FC<GameBoardProps> = ({
     const svgPt = clientToSvgPoint(svgRef.current, e.clientX, e.clientY, N);
     const isTouch = e.pointerType === 'touch';
 
-    // Check if grabbing the active player's pawn for drag-and-drop
-    if (inputMode === 'pawn' && currentPlayer) {
+    // Check if tapping/grabbing the active player's pawn:
+    // If a wall tool is selected, tapping the active pawn cancels wall mode and restores pawn interaction.
+    if (currentPlayer) {
       const pawnCx = cellX(currentPlayer.position.col) + BOARD_CELL / 2;
       const pawnCy = cellY(currentPlayer.position.row) + BOARD_CELL / 2;
       const distToPawn = Math.hypot(svgPt.x - pawnCx, svgPt.y - pawnCy);
       if (distToPawn <= (isTouch ? 28 : 24)) {
+        if (inputMode !== 'pawn') {
+          onSetInputMode?.('pawn');
+          onSelectPendingWall(null);
+          setHoveredWall(null);
+          return;
+        }
         try {
           svgRef.current.setPointerCapture(e.pointerId);
         } catch {
@@ -569,20 +587,6 @@ const GameBoardInner: React.FC<GameBoardProps> = ({
           hoveredCell: currentPlayer.position,
         });
         return;
-      }
-    }
-
-    // In explicit wall mode on touch, allow smooth drag-to-position with floating preview
-    if (inputMode !== 'pawn' && currentPlayerWalls > 0 && isTouch) {
-      const adjustedY = svgPt.y - 34;
-      const snapped = snapSvgPointToWall(svgPt.x, adjustedY, N, rotated, forcedOrientation);
-      if (snapped) {
-        try {
-          svgRef.current.setPointerCapture(e.pointerId);
-        } catch {
-          // ignore
-        }
-        setTouchWallDrag({ pointerId: e.pointerId, wall: snapped });
       }
     }
   };
@@ -612,7 +616,7 @@ const GameBoardInner: React.FC<GameBoardProps> = ({
       return;
     }
 
-    // 2. Finish touch wall drag -> stage pendingWall for explicit Rotate/Confirm/Cancel
+    // 2. Finish touch wall drag -> commit immediately if legal, cancel safely if invalid
     if (touchWallDrag && e.pointerId === touchWallDrag.pointerId) {
       const wall = touchWallDrag.wall;
       setTouchWallDrag(null);
@@ -621,14 +625,15 @@ const GameBoardInner: React.FC<GameBoardProps> = ({
       } catch {
         // ignore
       }
-      if (wall) {
-        onSelectPendingWall(wall);
-        triggerHaptic(8, !noMotion);
+      if (wall && validateWallPlacement(game, wall).valid) {
+        safeSubmitMove({ type: 'wall', wall });
+      } else if (wall) {
+        triggerHaptic(15, !noMotion);
       }
       return;
     }
 
-    // 3. Regular click / tap interaction
+    // 3. Regular click / tap interaction — immediate commit, ZERO confirmation panel
     const svgPt = clientToSvgPoint(svgRef.current, e.clientX, e.clientY, N);
     const isTouch = e.pointerType === 'touch';
     const hit = hitTestBoardPoint(svgPt.x, svgPt.y, N, rotated, {
@@ -637,20 +642,7 @@ const GameBoardInner: React.FC<GameBoardProps> = ({
     });
 
     if (hit.kind === 'wall' && currentPlayerWalls > 0) {
-      if (isTouch || inputMode !== 'pawn') {
-        if (
-          pendingWall &&
-          pendingWall.row === hit.wall.row &&
-          pendingWall.col === hit.wall.col &&
-          pendingWall.orientation === hit.wall.orientation
-        ) {
-          safeSubmitMove({ type: 'wall', wall: hit.wall });
-        } else {
-          onSelectPendingWall(hit.wall);
-        }
-      } else {
-        safeSubmitMove({ type: 'wall', wall: hit.wall });
-      }
+      safeSubmitMove({ type: 'wall', wall: hit.wall });
       return;
     }
 
@@ -659,20 +651,11 @@ const GameBoardInner: React.FC<GameBoardProps> = ({
         if (legalPawnSet.has(`${hit.row},${hit.col}`)) {
           safeSubmitMove({ type: 'pawn', to: { row: hit.row, col: hit.col } });
         }
-      } else if (!isTouch && currentPlayerWalls > 0) {
-        // In explicit desktop wall mode, snap only if clicking near a valid anchor
+      } else if (currentPlayerWalls > 0) {
+        // In explicit Horizontal / Vertical wall mode, tapping near a gap snaps & commits immediately
         const snapped = snapSvgPointToWall(svgPt.x, svgPt.y, N, rotated, forcedOrientation);
         if (snapped) {
-          if (
-            pendingWall &&
-            pendingWall.row === snapped.row &&
-            pendingWall.col === snapped.col &&
-            pendingWall.orientation === snapped.orientation
-          ) {
-            safeSubmitMove({ type: 'wall', wall: snapped });
-          } else {
-            onSelectPendingWall(snapped);
-          }
+          safeSubmitMove({ type: 'wall', wall: snapped });
         }
       }
     }
@@ -927,7 +910,7 @@ const GameBoardInner: React.FC<GameBoardProps> = ({
           Array.from({ length: N }).map((__, c) => {
             const x = cellX(c);
             const y = cellY(r);
-            const isLegal = legalPawnSet.has(`${r},${c}`) && inputMode === 'pawn';
+            const isLegal = legalPawnSet.has(`${r},${c}`) && inputMode === 'pawn' && !activePreview;
             const isDragTarget =
               Boolean(pawnDrag?.moved) &&
               isLegal &&

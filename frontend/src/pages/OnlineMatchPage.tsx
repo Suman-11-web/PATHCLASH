@@ -8,14 +8,12 @@ import {
   Eye,
   Flag,
   Handshake,
+  History,
   Link2,
   Maximize2,
   Minimize2,
-  Minus,
   MoreHorizontal,
-  Move,
   RefreshCw,
-  RotateCw,
   Settings,
   Trophy,
   Volume2,
@@ -25,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import type { WallAnchor } from '../game-engine/boardGeometry';
+import type { WallOrientation } from '../game-engine/types';
 import { FloatingWallGhost } from '../components/FloatingWallGhost';
 import { GameBoard } from '../components/GameBoard';
 import { MatchResultModal, type MatchResultParticipant } from '../components/MatchResultModal';
@@ -74,7 +73,6 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
     errorNonce,
     pollMatch,
     submitOnlineMove,
-    confirmPendingWall,
     resignOnline,
     sendDrawDecision,
     requestRematch,
@@ -105,30 +103,48 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
 
   const [copiedLink, setCopiedLink] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
-  const [historyOpen, setHistoryOpen] = useState(true);
+  const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
+  const [desktopHistoryOpen, setDesktopHistoryOpen] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [confirmResignOpen, setConfirmResignOpen] = useState(false);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
 
-  // Automatic one-time modal open per completed match (immune to repeated polling)
   const autoOpenedMatchesRef = useRef<Set<string>>(new Set());
   const [resultModalOpen, setResultModalOpen] = useState(false);
   const [modalPlayCelebration, setModalPlayCelebration] = useState(false);
 
-  const { externalWallDrag, startWallDrag } = useInventoryWallDrag(
-    inputMode === 'wall_H' ? 'H' : inputMode === 'wall_V' ? 'V' : null
+  const isTerminalNow = !match || match.status !== 'playing';
+  const isMyTurnNow =
+    Boolean(match) &&
+    !match!.is_spectator &&
+    !isTerminalNow &&
+    match!.state.currentPlayerIndex === match!.viewer_seat;
+  const myPlayerNow =
+    match && match.viewer_seat !== null ? match.state.players[match.viewer_seat] : null;
+  const canPlaceWallNow = isMyTurnNow && !submitting && (myPlayerNow?.wallsRemaining ?? 0) > 0;
+
+  const handleTapWallControl = useCallback(
+    (orientation: WallOrientation) => {
+      if (!canPlaceWallNow) return;
+      const targetMode = orientation === 'H' ? 'wall_H' : 'wall_V';
+      setInputMode(inputMode === targetMode ? 'pawn' : targetMode);
+    },
+    [canPlaceWallNow, inputMode, setInputMode]
   );
 
+  const { externalWallDrag, startWallDrag } = useInventoryWallDrag({
+    defaultOrientation: inputMode === 'wall_H' ? 'H' : inputMode === 'wall_V' ? 'V' : null,
+    disabled: !canPlaceWallNow,
+    onTapOrientation: handleTapWallControl,
+  });
+
+  // Immediate commit on drag release — ZERO confirmation panel
   const handleExternalWallDrop = useCallback(
-    (wall: WallAnchor | null, isTouch: boolean) => {
+    (wall: WallAnchor | null) => {
       if (!wall) return;
-      if (isTouch) {
-        setPendingWall(wall);
-      } else {
-        void submitOnlineMove({ type: 'wall', wall });
-      }
+      void submitOnlineMove({ type: 'wall', wall });
     },
-    [setPendingWall, submitOnlineMove]
+    [submitOnlineMove]
   );
 
   // Sync match ID to URL for seamless page-reload reconnection
@@ -159,7 +175,7 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
     }
   }, [match?.id, match?.status]);
 
-  // Adaptive HTTP Polling — stop polling completely when finished unless rematch is eligible
+  // Adaptive HTTP Polling
   useEffect(() => {
     if (!match) return;
     const isTerminal = match.status !== 'playing';
@@ -214,7 +230,7 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
     pollMatch,
   ]);
 
-  // Smooth local clock countdown between server syncs (strictly frozen when terminal)
+  // Smooth local clock countdown between server syncs
   useEffect(() => {
     if (!match || match.status !== 'playing' || match.time_control_sec <= 0) return;
     let last = performance.now();
@@ -228,7 +244,7 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
 
   useEffect(() => {
     if (!errorToast) return;
-    const t = window.setTimeout(() => clearError(), 3400);
+    const t = window.setTimeout(() => clearError(), 3000);
     return () => window.clearTimeout(t);
   }, [errorToast, errorNonce, clearError]);
 
@@ -278,13 +294,9 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
   const topSeat = rotated ? 0 : 1;
   const bottomSeat = rotated ? 1 : 0;
 
-  const isMyTurn =
-    !match.is_spectator &&
-    !isTerminal &&
-    match.state.currentPlayerIndex === match.viewer_seat;
-
-  const myPlayer = match.viewer_seat !== null ? match.state.players[match.viewer_seat] : null;
-  const canPlaceWall = isMyTurn && !submitting && (myPlayer?.wallsRemaining ?? 0) > 0;
+  const isMyTurn = isMyTurnNow;
+  const canPlaceWall = canPlaceWallNow;
+  const activeSeatColor = seatColors[match.state.currentPlayerIndex] ?? theme.p1Color;
 
   const incomingDrawOffer =
     !match.is_spectator &&
@@ -305,11 +317,17 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
     ? 'Match Complete'
     : reconnecting
       ? 'Reconnecting…'
-      : match.is_spectator
-        ? `${match.players[match.state.currentPlayerIndex]?.display_name ?? 'Player'}'s Turn`
-        : isMyTurn
-          ? 'Your Turn'
-          : "Opponent's Turn";
+      : submitting
+        ? 'Move submitted…'
+        : match.is_spectator
+          ? `${match.players[match.state.currentPlayerIndex]?.display_name ?? 'Player'}'s Turn`
+          : isMyTurn
+            ? inputMode === 'wall_H'
+              ? 'Horizontal wall · tap gap'
+              : inputMode === 'wall_V'
+                ? 'Vertical wall · tap gap'
+                : 'Your Turn'
+            : "Opponent's Turn";
 
   const handleBack = () => {
     const url = new URL(window.location.href);
@@ -356,12 +374,56 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
     match.viewer_seat !== null &&
     !match.rematch.accepted_seats.includes(match.viewer_seat);
 
+  const renderWallControls = (compact = false) => (
+    <div className="grid grid-cols-2 gap-2" data-testid={compact ? 'mobile-wall-controls' : 'desktop-wall-controls'}>
+      <button
+        type="button"
+        data-testid={compact ? 'wall-control-h' : 'desktop-wall-control-h'}
+        disabled={!canPlaceWall}
+        onPointerDown={(e) => startWallDrag(e, 'H')}
+        aria-pressed={inputMode === 'wall_H'}
+        title="Tap to select or drag onto board (Shortcut: H)"
+        className={`flex touch-none select-none cursor-grab items-center justify-center gap-2.5 rounded-xl border px-3 py-2.5 text-xs font-semibold transition active:cursor-grabbing disabled:cursor-not-allowed disabled:opacity-40 ${
+          inputMode === 'wall_H' && !isTerminal
+            ? 'border-[#22D3EE] bg-[#22D3EE]/18 text-[var(--pc-text)] shadow-[0_0_16px_rgba(34,211,238,0.2)]'
+            : 'border-[var(--pc-border)] bg-[var(--pc-surface)] text-[var(--pc-text)] hover:border-[#22D3EE]/50 hover:bg-[var(--pc-elevated)]'
+        }`}
+      >
+        <span
+          className="inline-block h-1.5 w-7 shrink-0 rounded-full"
+          style={{ backgroundColor: inputMode === 'wall_H' ? '#22D3EE' : activeSeatColor }}
+        />
+        <span>Horizontal</span>
+      </button>
+
+      <button
+        type="button"
+        data-testid={compact ? 'wall-control-v' : 'desktop-wall-control-v'}
+        disabled={!canPlaceWall}
+        onPointerDown={(e) => startWallDrag(e, 'V')}
+        aria-pressed={inputMode === 'wall_V'}
+        title="Tap to select or drag onto board (Shortcut: V)"
+        className={`flex touch-none select-none cursor-grab items-center justify-center gap-2.5 rounded-xl border px-3 py-2.5 text-xs font-semibold transition active:cursor-grabbing disabled:cursor-not-allowed disabled:opacity-40 ${
+          inputMode === 'wall_V' && !isTerminal
+            ? 'border-[#22D3EE] bg-[#22D3EE]/18 text-[var(--pc-text)] shadow-[0_0_16px_rgba(34,211,238,0.2)]'
+            : 'border-[var(--pc-border)] bg-[var(--pc-surface)] text-[var(--pc-text)] hover:border-[#22D3EE]/50 hover:bg-[var(--pc-elevated)]'
+        }`}
+      >
+        <span
+          className="inline-block h-5 w-1.5 shrink-0 rounded-full"
+          style={{ backgroundColor: inputMode === 'wall_V' ? '#22D3EE' : activeSeatColor }}
+        />
+        <span>Vertical</span>
+      </button>
+    </div>
+  );
+
   return (
-    <div className="mx-auto flex min-h-[calc(100dvh-1rem)] w-full max-w-[1360px] flex-col justify-center gap-3 overflow-x-clip px-2.5 py-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-5 lg:flex-row lg:items-center lg:gap-6 lg:py-4">
+    <div className="mx-auto flex min-h-dvh w-full max-w-[1280px] flex-col justify-center gap-2 overflow-x-clip px-2.5 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-4 lg:flex-row lg:items-center lg:gap-6 lg:py-3">
       {/* Center Gameplay Stage */}
       <div className="flex flex-1 flex-col items-center justify-center gap-2">
-        {/* Mobile Compact Top Bar */}
-        <div className="flex w-full max-w-[min(640px,100%)] items-center justify-between lg:hidden">
+        {/* Mobile Minimal Header */}
+        <div className="flex w-full max-w-[min(560px,100%)] items-center justify-between lg:hidden">
           <button
             type="button"
             onClick={handleBack}
@@ -371,18 +433,22 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
           </button>
           <span
             data-testid="mobile-turn-status"
-            className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
-              isTerminal ? 'text-amber-300' : 'text-[var(--pc-text-muted)]'
+            className={`inline-flex items-center gap-1.5 truncate px-2 text-xs font-semibold ${
+              isTerminal
+                ? 'text-amber-300'
+                : inputMode !== 'pawn'
+                  ? 'text-[#22D3EE]'
+                  : 'text-[var(--pc-text-muted)]'
             }`}
           >
             {isTerminal ? (
-              <Trophy className="h-3.5 w-3.5 text-amber-400" />
+              <Trophy className="h-3.5 w-3.5 shrink-0 text-amber-400" />
             ) : backendOnline && !reconnecting ? (
-              <Wifi className="h-3.5 w-3.5 text-[#22C55E]" />
+              <Wifi className="h-3.5 w-3.5 shrink-0 text-[#22C55E]" />
             ) : (
-              <WifiOff className="h-3.5 w-3.5 text-amber-400" />
+              <WifiOff className="h-3.5 w-3.5 shrink-0 text-amber-400" />
             )}
-            {turnStatusLabel}
+            <span className="truncate">{turnStatusLabel}</span>
           </span>
           <div className="flex items-center gap-1">
             <button
@@ -390,7 +456,7 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
               onClick={() => setSoundEnabled(!soundEnabled)}
               className="rounded-lg border border-[var(--pc-border)] bg-[var(--pc-surface)] p-1.5 text-[var(--pc-text-muted)]"
             >
-              {soundEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+              {soundEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
             </button>
             <button
               type="button"
@@ -398,61 +464,18 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
               aria-label="Match options"
               className="rounded-lg border border-[var(--pc-border)] bg-[var(--pc-surface)] p-1.5 text-[var(--pc-text-muted)]"
             >
-              <MoreHorizontal className="h-4 w-4" />
+              <MoreHorizontal className="h-3.5 w-3.5" />
             </button>
           </div>
         </div>
 
-        {/* Compact Match Complete Banner (shown whenever modal is dismissed) */}
-        {isTerminal && !resultModalOpen && (
-          <div
-            data-testid="match-complete-banner"
-            className="flex w-full max-w-[min(680px,100%)] items-center justify-between gap-2 rounded-xl border border-amber-400/40 bg-amber-500/12 px-3.5 py-2 text-xs font-semibold text-amber-100"
-          >
-            <span className="flex items-center gap-2 truncate">
-              <Trophy className="h-4 w-4 shrink-0 text-amber-300" />
-              <span className="truncate">
-                Match Complete
-                {match.status === 'finished'
-                  ? winnerName
-                    ? ` · ${winnerName} won`
-                    : ' · Draw'
-                  : match.status === 'cancelled'
-                    ? ' · Cancelled'
-                    : ' · Abandoned'}
-              </span>
-            </span>
-            <button
-              type="button"
-              data-testid="view-results-btn"
-              onClick={handleReopenResults}
-              className="shrink-0 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-bold text-slate-950 transition hover:bg-amber-300"
-            >
-              View Results
-            </button>
-          </div>
-        )}
-
-        {/* Mobile Options Drawer */}
+        {/* Mobile More Drawer */}
         {mobileMenuOpen && (
-          <div className="grid w-full max-w-[min(640px,100%)] grid-cols-2 gap-1.5 rounded-xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-2.5 lg:hidden">
-            {!match.is_spectator && (
-              <button
-                type="button"
-                disabled={isTerminal || myDrawOfferSent}
-                onClick={() => {
-                  void sendDrawDecision('offer');
-                  setMobileMenuOpen(false);
-                }}
-                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--pc-border)] bg-[var(--pc-elevated)] py-2 text-xs font-semibold text-[var(--pc-text)] disabled:opacity-40"
-              >
-                <Handshake className="h-3.5 w-3.5" /> {myDrawOfferSent ? 'Draw Offered' : 'Offer Draw'}
-              </button>
-            )}
+          <div className="grid w-full max-w-[min(560px,100%)] grid-cols-2 gap-1.5 rounded-xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-2 lg:hidden">
             <button
               type="button"
               onClick={() => {
-                copySpectateLink();
+                void copySpectateLink();
                 setMobileMenuOpen(false);
               }}
               className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--pc-border)] bg-[var(--pc-elevated)] py-2 text-xs font-semibold text-[var(--pc-text)]"
@@ -469,19 +492,36 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
             >
               <Settings className="h-3.5 w-3.5" /> Board Studio
             </button>
-            {!match.is_spectator && (
-              <button
-                type="button"
-                disabled={isTerminal}
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  setConfirmResignOpen(true);
-                }}
-                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-red-500/30 bg-red-500/10 py-2 text-xs font-semibold text-red-300 disabled:opacity-40"
-              >
-                <Flag className="h-3.5 w-3.5" /> Resign
-              </button>
-            )}
+          </div>
+        )}
+
+        {/* Compact Match Complete Banner when modal is dismissed */}
+        {isTerminal && !resultModalOpen && (
+          <div
+            data-testid="match-complete-banner"
+            className="flex w-full max-w-[min(680px,100%)] items-center justify-between gap-2 rounded-xl border border-amber-400/40 bg-amber-500/12 px-3 py-1.5 text-xs font-semibold text-amber-100"
+          >
+            <span className="flex items-center gap-2 truncate">
+              <Trophy className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+              <span className="truncate">
+                Match Complete
+                {match.status === 'finished'
+                  ? winnerName
+                    ? ` · ${winnerName} won`
+                    : ' · Draw'
+                  : match.status === 'cancelled'
+                    ? ' · Cancelled'
+                    : ' · Abandoned'}
+              </span>
+            </span>
+            <button
+              type="button"
+              data-testid="view-results-btn"
+              onClick={handleReopenResults}
+              className="shrink-0 rounded-lg bg-amber-400 px-3 py-1 text-xs font-bold text-slate-950 transition hover:bg-amber-300"
+            >
+              View Results
+            </button>
           </div>
         )}
 
@@ -492,15 +532,15 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
             className="flex w-full max-w-[min(680px,100%)] items-center justify-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-200"
           >
             <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-            Connection interrupted — reconnecting to match…
+            Connection interrupted — reconnecting…
           </div>
         )}
 
         {/* Spectator notice */}
         {match.is_spectator && (
-          <div className="flex w-full max-w-[min(680px,100%)] items-center justify-between rounded-xl border border-[#22D3EE]/35 bg-[#22D3EE]/10 px-3.5 py-2 text-xs font-semibold text-[#22D3EE]">
+          <div className="flex w-full max-w-[min(680px,100%)] items-center justify-between rounded-xl border border-[#22D3EE]/35 bg-[#22D3EE]/10 px-3 py-1.5 text-xs font-semibold text-[#22D3EE]">
             <span className="flex items-center gap-2">
-              <Eye className="h-4 w-4" /> {isTerminal ? 'Match Complete (Spectator)' : 'Spectating Live Match'}
+              <Eye className="h-3.5 w-3.5" /> {isTerminal ? 'Match Complete (Spectator)' : 'Spectating Live Match'}
             </span>
             {(match.spectator_count ?? 0) > 0 && (
               <span className="font-mono-num text-[11px]">{match.spectator_count} watching</span>
@@ -510,7 +550,7 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
 
         {/* Incoming Rematch Request Banner (visible when modal dismissed) */}
         {rematchPendingFromOther && !resultModalOpen && (
-          <div className="flex w-full max-w-[min(680px,100%)] items-center justify-between gap-2 rounded-xl border border-[#8B5CF6]/45 bg-[#8B5CF6]/15 px-3.5 py-2 text-xs font-semibold text-[var(--pc-text)]">
+          <div className="flex w-full max-w-[min(680px,100%)] items-center justify-between gap-2 rounded-xl border border-[#8B5CF6]/45 bg-[#8B5CF6]/15 px-3 py-1.5 text-xs font-semibold text-[var(--pc-text)]">
             <span>Opponent requested a rematch!</span>
             <div className="flex items-center gap-1.5">
               <button
@@ -531,22 +571,11 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
           </div>
         )}
 
-        {/* Low Time Warning Banner */}
-        {hasClock &&
-          !isTerminal &&
-          match.state.ply > 0 &&
-          (clocksMs[match.state.currentPlayerIndex] ?? 0) > 0 &&
-          (clocksMs[match.state.currentPlayerIndex] ?? 0) <= 30_000 && (
-            <div className="flex w-full max-w-[min(680px,100%)] items-center justify-center gap-2 rounded-xl border border-amber-500/45 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-200">
-              <span>Low Time — under 30 seconds remaining for {match.players[match.state.currentPlayerIndex]?.display_name}</span>
-            </div>
-          )}
-
         {/* Incoming Draw Offer */}
         {incomingDrawOffer && (
-          <div className="flex w-full max-w-[min(680px,100%)] items-center justify-between gap-2 rounded-xl border border-amber-400/40 bg-amber-400/15 px-3.5 py-2 text-xs font-semibold text-amber-100">
+          <div className="flex w-full max-w-[min(680px,100%)] items-center justify-between gap-2 rounded-xl border border-amber-400/40 bg-amber-400/15 px-3 py-1.5 text-xs font-semibold text-amber-100">
             <span>Opponent offered a draw.</span>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => void sendDrawDecision('decline')}
@@ -565,10 +594,13 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
           </div>
         )}
 
-        {/* Mobile Top Player Card(s) */}
-        {isFourPlayer ? (
-          <div className="grid w-full max-w-[min(640px,100%)] grid-cols-2 gap-1.5 lg:hidden">
-            {match.state.players.map((pl, idx) => (
+        {/* Mobile Compact Side-by-Side Player Cards ABOVE Board (2-col for 2P, 2x2 for 4P) */}
+        <div
+          className="grid w-full max-w-[min(560px,100%)] grid-cols-2 gap-1.5 lg:hidden"
+          data-testid="mobile-player-cards"
+        >
+          {isFourPlayer ? (
+            match.state.players.map((pl, idx) => (
               <PlayerCard
                 key={pl.id}
                 player={{
@@ -581,38 +613,49 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
                 clockMs={clocksMs[idx] ?? 0}
                 hasClock={hasClock}
                 color={seatColors[idx] ?? theme.p1Color}
-                canDragWall={isMyTurn && match.viewer_seat === idx && !submitting}
-                onStartWallDrag={startWallDrag}
                 compact
               />
-            ))}
-          </div>
-        ) : (
-          <div className="w-full max-w-[min(640px,100%)] lg:hidden">
-            <PlayerCard
-              player={{
-                ...match.state.players[topSeat],
-                name: match.players[topSeat]?.display_name ?? match.state.players[topSeat].name,
-              }}
-              maxWalls={match.walls_per_player}
-              isActive={!isTerminal && match.state.currentPlayerIndex === topSeat}
-              isWinner={match.status === 'finished' && match.winner_seat === topSeat}
-              clockMs={clocksMs[topSeat] ?? 0}
-              hasClock={hasClock}
-              color={seatColors[topSeat] ?? theme.p1Color}
-              compact
-            />
-          </div>
-        )}
+            ))
+          ) : (
+            <>
+              <PlayerCard
+                player={{
+                  ...match.state.players[bottomSeat],
+                  name: match.players[bottomSeat]?.display_name ?? match.state.players[bottomSeat].name,
+                }}
+                maxWalls={match.walls_per_player}
+                isActive={!isTerminal && match.state.currentPlayerIndex === bottomSeat}
+                isWinner={match.status === 'finished' && match.winner_seat === bottomSeat}
+                clockMs={clocksMs[bottomSeat] ?? 0}
+                hasClock={hasClock}
+                color={seatColors[bottomSeat] ?? theme.p1Color}
+                compact
+              />
+              <PlayerCard
+                player={{
+                  ...match.state.players[topSeat],
+                  name: match.players[topSeat]?.display_name ?? match.state.players[topSeat].name,
+                }}
+                maxWalls={match.walls_per_player}
+                isActive={!isTerminal && match.state.currentPlayerIndex === topSeat}
+                isWinner={match.status === 'finished' && match.winner_seat === topSeat}
+                clockMs={clocksMs[topSeat] ?? 0}
+                hasClock={hasClock}
+                color={seatColors[topSeat] ?? theme.p1Color}
+                compact
+              />
+            </>
+          )}
+        </div>
 
         {/* Error toast */}
         {errorToast && (
           <div
             role="alert"
-            className="flex w-full max-w-[min(680px,100%)] items-center justify-between gap-2 rounded-xl border border-red-500/40 bg-red-500/15 px-3.5 py-2 text-xs font-medium text-red-200"
+            className="flex w-full max-w-[min(680px,100%)] items-center justify-between gap-2 rounded-xl border border-red-500/40 bg-red-500/15 px-3 py-1.5 text-xs font-medium text-red-200"
           >
             <span className="flex items-center gap-2">
-              <AlertCircle className="h-4 w-4 shrink-0 text-red-400" />
+              <AlertCircle className="h-3.5 w-3.5 shrink-0 text-red-400" />
               {errorToast}
             </span>
             <button type="button" onClick={clearError}>
@@ -637,133 +680,76 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
           onExternalWallDrop={handleExternalWallDrop}
           className={
             focusMode
-              ? 'max-w-[min(780px,calc(100dvh-96px))]'
-              : 'max-w-[min(680px,calc(100dvh-130px))] lg:max-w-[min(700px,calc(100dvh-96px))]'
+              ? 'max-w-[min(800px,calc(100dvh-48px))]'
+              : 'max-w-[min(560px,calc(100dvh-235px))] lg:max-w-[min(720px,calc(100dvh-56px))]'
           }
         />
 
-        {/* Staged Wall Confirmation Bar */}
-        {pendingWall && isMyTurn && !isTerminal && (
-          <div
-            data-testid="wall-confirm-bar"
-            className="flex w-full max-w-[min(680px,100%)] flex-wrap items-center justify-between gap-2 rounded-xl border border-[#8B5CF6]/50 bg-[#8B5CF6]/15 px-3 py-2"
-          >
-            <span className="text-xs font-semibold text-[var(--pc-text)]">
-              {pendingWall.orientation === 'H' ? 'Horizontal' : 'Vertical'} Barricade
-            </span>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                data-testid="wall-rotate-btn"
-                onClick={() =>
-                  setPendingWall({
-                    ...pendingWall,
-                    orientation: pendingWall.orientation === 'H' ? 'V' : 'H',
-                  })
-                }
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--pc-border)] bg-[var(--pc-surface)] px-2.5 py-1 text-xs font-semibold text-[var(--pc-text)]"
-              >
-                <RotateCw className="h-3.5 w-3.5" /> Rotate
-              </button>
-              <button
-                type="button"
-                data-testid="wall-cancel-btn"
-                onClick={() => setPendingWall(null)}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--pc-border)] bg-[var(--pc-surface)] px-2.5 py-1 text-xs font-semibold text-[var(--pc-text-muted)]"
-              >
-                <X className="h-3.5 w-3.5" /> Cancel
-              </button>
-              <button
-                type="button"
-                data-testid="wall-confirm-btn"
-                onClick={() => void confirmPendingWall()}
-                className="inline-flex items-center gap-1 rounded-lg bg-[#8B5CF6] px-3 py-1 text-xs font-bold text-white hover:bg-[#7C3AED]"
-              >
-                <Check className="h-3.5 w-3.5" /> Confirm
-              </button>
-            </div>
-          </div>
-        )}
+        {/* Mobile Wall Controls + Compact Actions BELOW Board */}
+        {!match.is_spectator && (
+          <div className="w-full max-w-[min(560px,100%)] space-y-2 lg:hidden">
+            {renderWallControls(true)}
 
-        {/* Mobile Bottom Player + Controls */}
-        <div className="w-full max-w-[min(640px,100%)] space-y-2 lg:hidden">
-          {!isFourPlayer && (
-            <PlayerCard
-              player={{
-                ...match.state.players[bottomSeat],
-                name: match.players[bottomSeat]?.display_name ?? match.state.players[bottomSeat].name,
-              }}
-              maxWalls={match.walls_per_player}
-              isActive={!isTerminal && match.state.currentPlayerIndex === bottomSeat}
-              isWinner={match.status === 'finished' && match.winner_seat === bottomSeat}
-              clockMs={clocksMs[bottomSeat] ?? 0}
-              hasClock={hasClock}
-              color={seatColors[bottomSeat] ?? theme.p1Color}
-              canDragWall={isMyTurn && match.viewer_seat === bottomSeat && !submitting}
-              onStartWallDrag={startWallDrag}
-              compact
-            />
-          )}
-
-          {!match.is_spectator && (
-            <div className="grid grid-cols-4 gap-1.5">
+            <div className="grid grid-cols-3 gap-1.5">
               <button
                 type="button"
-                disabled={isTerminal || !isMyTurn}
-                onClick={() => setInputMode('pawn')}
-                className={`flex flex-col items-center justify-center gap-0.5 rounded-xl border py-2 text-[11px] font-semibold disabled:opacity-40 ${
-                  inputMode === 'pawn' && !isTerminal
-                    ? 'border-[#8B5CF6] bg-[#8B5CF6]/20 text-[var(--pc-text)]'
-                    : 'border-[var(--pc-border)] bg-[var(--pc-surface)] text-[var(--pc-text-muted)]'
-                }`}
+                disabled={isTerminal || myDrawOfferSent}
+                onClick={() => void sendDrawDecision('offer')}
+                className="inline-flex items-center justify-center gap-1 rounded-lg border border-[var(--pc-border)] bg-[var(--pc-surface)] py-1.5 text-[11px] font-semibold text-[var(--pc-text)] disabled:opacity-40"
               >
-                <Move className="h-4 w-4" /> Move
+                <Handshake className="h-3.5 w-3.5" /> {myDrawOfferSent ? 'Offered' : 'Draw'}
               </button>
               <button
                 type="button"
-                disabled={!canPlaceWall}
-                onClick={() => setInputMode(inputMode === 'wall_H' ? 'pawn' : 'wall_H')}
-                className={`flex flex-col items-center justify-center gap-0.5 rounded-xl border py-2 text-[11px] font-semibold disabled:opacity-40 ${
-                  inputMode === 'wall_H' && !isTerminal
-                    ? 'border-[#22D3EE] bg-[#22D3EE]/20 text-[var(--pc-text)]'
-                    : 'border-[var(--pc-border)] bg-[var(--pc-surface)] text-[var(--pc-text-muted)]'
-                }`}
+                onClick={() => setMobileHistoryOpen((v) => !v)}
+                className="inline-flex items-center justify-center gap-1 rounded-lg border border-[var(--pc-border)] bg-[var(--pc-surface)] py-1.5 text-[11px] font-semibold text-[var(--pc-text-muted)]"
               >
-                <Minus className="h-4 w-4" /> H-Wall
-              </button>
-              <button
-                type="button"
-                disabled={!canPlaceWall}
-                onClick={() => setInputMode(inputMode === 'wall_V' ? 'pawn' : 'wall_V')}
-                className={`flex flex-col items-center justify-center gap-0.5 rounded-xl border py-2 text-[11px] font-semibold disabled:opacity-40 ${
-                  inputMode === 'wall_V' && !isTerminal
-                    ? 'border-[#22D3EE] bg-[#22D3EE]/20 text-[var(--pc-text)]'
-                    : 'border-[var(--pc-border)] bg-[var(--pc-surface)] text-[var(--pc-text-muted)]'
-                }`}
-              >
-                <Minus className="h-4 w-4 rotate-90" /> V-Wall
+                <History className="h-3.5 w-3.5" /> Moves
               </button>
               <button
                 type="button"
                 onClick={() => (isTerminal ? handleReopenResults() : setConfirmResignOpen(true))}
-                className="flex flex-col items-center justify-center gap-0.5 rounded-xl border border-[var(--pc-border)] bg-[var(--pc-surface)] py-2 text-[11px] font-semibold text-[var(--pc-text-muted)]"
+                className="inline-flex items-center justify-center gap-1 rounded-lg border border-[var(--pc-border)] bg-[var(--pc-surface)] py-1.5 text-[11px] font-semibold text-[var(--pc-text-muted)]"
               >
                 {isTerminal ? (
                   <>
-                    <Trophy className="h-4 w-4 text-amber-400" /> Results
+                    <Trophy className="h-3.5 w-3.5 text-amber-400" /> Results
                   </>
                 ) : (
                   <>
-                    <Flag className="h-4 w-4 text-red-400" /> Resign
+                    <Flag className="h-3.5 w-3.5 text-red-400" /> Resign
                   </>
                 )}
               </button>
             </div>
-          )}
-        </div>
+
+            {mobileHistoryOpen && (
+              <div className="max-h-36 overflow-y-auto rounded-xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-2">
+                {movePairs.length === 0 ? (
+                  <p className="py-3 text-center text-xs text-[var(--pc-text-muted)]">
+                    Match ready. Player 1 moves first.
+                  </p>
+                ) : (
+                  <div className="space-y-1">
+                    {movePairs.map((pair) => (
+                      <div
+                        key={pair.turn}
+                        className="font-mono-num grid grid-cols-[2rem_1fr_1fr] items-center rounded px-2 py-0.5 text-xs odd:bg-[var(--pc-bg)]/50"
+                      >
+                        <span className="text-[var(--pc-text-muted)]">{pair.turn}.</span>
+                        <span className="font-semibold text-[var(--pc-text)]">{pair.p1 ?? ''}</span>
+                        <span className="font-semibold text-[#22D3EE]">{pair.p2 ?? ''}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
-      {/* Right Column: Desktop Match Control Panel */}
+      {/* Desktop Compact Side Match Panel */}
       {focusMode ? (
         <button
           type="button"
@@ -773,21 +759,21 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
           <Minimize2 className="h-3.5 w-3.5" /> Exit Focus
         </button>
       ) : (
-        <aside className="flex w-full flex-col gap-3 rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-4 lg:w-[348px] lg:shrink-0">
-          <div className="hidden items-center justify-between border-b border-[var(--pc-border)] pb-3 lg:flex">
+        <aside className="hidden w-[336px] shrink-0 flex-col gap-3 rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-3.5 lg:flex">
+          <div className="flex items-center justify-between border-b border-[var(--pc-border)] pb-2.5">
             <button
               type="button"
               onClick={handleBack}
-              className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-sm font-medium text-[var(--pc-text-muted)] hover:bg-[var(--pc-elevated)] hover:text-[var(--pc-text)]"
+              className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-bold text-[var(--pc-text-muted)] hover:bg-[var(--pc-elevated)] hover:text-[var(--pc-text)]"
             >
-              <ArrowLeft className="h-4 w-4" /> Lobby
+              <ArrowLeft className="h-3.5 w-3.5" /> Lobby
             </button>
 
             <div className="flex items-center gap-1">
               <button
                 type="button"
                 onClick={() => setShowDiagnostics((d) => !d)}
-                title={isTerminal ? 'Match Complete' : backendOnline ? 'Connected (click for diagnostics)' : 'Reconnecting'}
+                title={isTerminal ? 'Match Complete' : backendOnline ? 'Connected' : 'Reconnecting'}
                 data-testid="online-sync-badge"
                 className="inline-flex items-center gap-1 rounded-full border border-[var(--pc-border)] bg-[var(--pc-bg)]/60 px-2 py-0.5 text-[10px] font-semibold text-[var(--pc-text-muted)] hover:text-[var(--pc-text)]"
               >
@@ -798,14 +784,14 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
                 ) : (
                   <WifiOff className="h-3 w-3 text-amber-400" />
                 )}
-                <span>{isTerminal ? 'Match Complete' : reconnecting ? 'Reconnecting' : 'Live'}</span>
+                <span>{isTerminal ? 'Complete' : reconnecting ? 'Reconnecting' : 'Live'}</span>
                 <span className={showDiagnostics ? 'font-mono-num' : 'sr-only'}>
                   v{match.state_version}
                 </span>
               </button>
               <button
                 type="button"
-                onClick={copySpectateLink}
+                onClick={() => void copySpectateLink()}
                 title="Copy match / spectate link"
                 className="rounded-lg p-1.5 text-[var(--pc-text-muted)] hover:bg-[var(--pc-elevated)] hover:text-[var(--pc-text)]"
               >
@@ -829,6 +815,7 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
               <button
                 type="button"
                 onClick={onOpenSettings}
+                title="Board Studio"
                 className="rounded-lg p-1.5 text-[var(--pc-text-muted)] hover:bg-[var(--pc-elevated)] hover:text-[var(--pc-text)]"
               >
                 <Settings className="h-4 w-4" />
@@ -836,139 +823,72 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
             </div>
           </div>
 
-          {/* Desktop Player Cards */}
-          <div className="hidden space-y-2 lg:block">
+          {/* Status line */}
+          <div className="flex items-center justify-between rounded-lg border border-[var(--pc-border)] bg-[var(--pc-bg)]/60 px-2.5 py-1.5 text-xs font-semibold">
+            <span data-testid="desktop-turn-status" className="text-[var(--pc-text)]">
+              {turnStatusLabel}
+            </span>
+            <span className="font-mono-num text-[10px] text-[var(--pc-text-muted)]">
+              {MODE_LABELS[match.mode] ?? 'Online'}
+            </span>
+          </div>
+
+          {/* Opponent Card (Top) or 4P Cards */}
+          <div className="space-y-2">
             {isFourPlayer ? (
-              match.state.players.map((pl, idx) => (
-                <PlayerCard
-                  key={pl.id}
-                  player={{
-                    ...pl,
-                    name: match.players[idx]
-                      ? `${match.players[idx].display_name} (${match.players[idx].elo_rating})`
-                      : pl.name,
-                  }}
-                  maxWalls={match.walls_per_player}
-                  isActive={!isTerminal && match.state.currentPlayerIndex === idx}
-                  isWinner={match.status === 'finished' && match.winner_seat === idx}
-                  clockMs={clocksMs[idx] ?? 0}
-                  hasClock={hasClock}
-                  color={seatColors[idx] ?? theme.p1Color}
-                  canDragWall={isMyTurn && match.viewer_seat === idx && !submitting}
-                  onStartWallDrag={startWallDrag}
-                  compact
-                />
-              ))
+              <div className="grid grid-cols-2 gap-1.5">
+                {match.state.players.map((pl, idx) => (
+                  <PlayerCard
+                    key={pl.id}
+                    player={{
+                      ...pl,
+                      name: match.players[idx]
+                        ? `${match.players[idx].display_name} (${match.players[idx].elo_rating})`
+                        : pl.name,
+                    }}
+                    maxWalls={match.walls_per_player}
+                    isActive={!isTerminal && match.state.currentPlayerIndex === idx}
+                    isWinner={match.status === 'finished' && match.winner_seat === idx}
+                    clockMs={clocksMs[idx] ?? 0}
+                    hasClock={hasClock}
+                    color={seatColors[idx] ?? theme.p1Color}
+                    compact
+                  />
+                ))}
+              </div>
             ) : (
-              <>
-                <PlayerCard
-                  player={{
-                    ...match.state.players[topSeat],
-                    name: `${match.players[topSeat].display_name} (${match.players[topSeat].elo_rating})`,
-                  }}
-                  maxWalls={match.walls_per_player}
-                  isActive={!isTerminal && match.state.currentPlayerIndex === topSeat}
-                  isWinner={match.status === 'finished' && match.winner_seat === topSeat}
-                  clockMs={clocksMs[topSeat] ?? 0}
-                  hasClock={hasClock}
-                  color={seatColors[topSeat] ?? theme.p1Color}
-                />
-                <PlayerCard
-                  player={{
-                    ...match.state.players[bottomSeat],
-                    name: `${match.players[bottomSeat].display_name} (${match.players[bottomSeat].elo_rating})`,
-                  }}
-                  maxWalls={match.walls_per_player}
-                  isActive={!isTerminal && match.state.currentPlayerIndex === bottomSeat}
-                  isWinner={match.status === 'finished' && match.winner_seat === bottomSeat}
-                  clockMs={clocksMs[bottomSeat] ?? 0}
-                  hasClock={hasClock}
-                  color={seatColors[bottomSeat] ?? theme.p1Color}
-                  canDragWall={isMyTurn && match.viewer_seat === bottomSeat && !submitting}
-                  onStartWallDrag={startWallDrag}
-                />
-              </>
+              <PlayerCard
+                player={{
+                  ...match.state.players[topSeat],
+                  name: `${match.players[topSeat].display_name} (${match.players[topSeat].elo_rating})`,
+                }}
+                maxWalls={match.walls_per_player}
+                isActive={!isTerminal && match.state.currentPlayerIndex === topSeat}
+                isWinner={match.status === 'finished' && match.winner_seat === topSeat}
+                clockMs={clocksMs[topSeat] ?? 0}
+                hasClock={hasClock}
+                color={seatColors[topSeat] ?? theme.p1Color}
+              />
             )}
           </div>
 
-          {/* Compact Desktop Sidebar Reopen Action when completed */}
-          {isTerminal && (
-            <button
-              type="button"
-              onClick={handleReopenResults}
-              className="hidden w-full items-center justify-center gap-2 rounded-xl border border-amber-400/40 bg-amber-500/15 px-3 py-2.5 text-xs font-bold text-amber-200 transition hover:bg-amber-500/25 lg:flex"
-            >
-              <Trophy className="h-4 w-4 text-amber-300" /> View Match Results
-            </button>
-          )}
-
-          {/* Desktop Input Mode Switcher */}
-          {!match.is_spectator && (
-            <div className="hidden space-y-2 lg:block">
-              <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--pc-text-muted)]">
-                <span data-testid="desktop-turn-status">{turnStatusLabel}</span>
-                <span className="font-normal normal-case">
-                  {isTerminal ? 'Board locked' : 'H / V / R · Drag pawn or wall'}
-                </span>
-              </div>
-              <div className="grid grid-cols-3 gap-1.5">
-                <button
-                  type="button"
-                  disabled={!isMyTurn || isTerminal}
-                  onClick={() => setInputMode('pawn')}
-                  className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-xs font-semibold disabled:opacity-40 ${
-                    inputMode === 'pawn' && !isTerminal
-                      ? 'border-[#8B5CF6] bg-[#8B5CF6]/20 text-[var(--pc-text)]'
-                      : 'border-[var(--pc-border)] bg-[var(--pc-elevated)]/60 text-[var(--pc-text-muted)]'
-                  }`}
-                >
-                  <Move className="h-3.5 w-3.5" /> Move
-                </button>
-                <button
-                  type="button"
-                  disabled={!canPlaceWall}
-                  onClick={() => setInputMode(inputMode === 'wall_H' ? 'pawn' : 'wall_H')}
-                  className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-xs font-semibold disabled:opacity-40 ${
-                    inputMode === 'wall_H' && !isTerminal
-                      ? 'border-[#22D3EE] bg-[#22D3EE]/20 text-[var(--pc-text)]'
-                      : 'border-[var(--pc-border)] bg-[var(--pc-elevated)]/60 text-[var(--pc-text-muted)]'
-                  }`}
-                >
-                  <Minus className="h-3.5 w-3.5" /> H-Wall
-                </button>
-                <button
-                  type="button"
-                  disabled={!canPlaceWall}
-                  onClick={() => setInputMode(inputMode === 'wall_V' ? 'pawn' : 'wall_V')}
-                  className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-xs font-semibold disabled:opacity-40 ${
-                    inputMode === 'wall_V' && !isTerminal
-                      ? 'border-[#22D3EE] bg-[#22D3EE]/20 text-[var(--pc-text)]'
-                      : 'border-[var(--pc-border)] bg-[var(--pc-elevated)]/60 text-[var(--pc-text-muted)]'
-                  }`}
-                >
-                  <Minus className="h-3.5 w-3.5 rotate-90" /> V-Wall
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Collapsible Move History */}
+          {/* Scrollable Move History (Middle) */}
           <div className="flex flex-col">
             <button
               type="button"
-              onClick={() => setHistoryOpen((o) => !o)}
+              onClick={() => setDesktopHistoryOpen((o) => !o)}
               className="mb-1.5 flex w-full items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--pc-text-muted)] hover:text-[var(--pc-text)]"
             >
-              <span>Move History</span>
-              <span className="inline-flex items-center gap-1.5 font-mono-num">
+              <span>Moves</span>
+              <span className="inline-flex items-center gap-1 font-mono-num">
                 {match.state.ply} plies
-                {historyOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                {desktopHistoryOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
               </span>
             </button>
-            {historyOpen && (
-              <div className="h-36 overflow-y-auto rounded-xl border border-[var(--pc-border)] bg-[var(--pc-bg)]/50 p-2 lg:h-44">
+            {desktopHistoryOpen && (
+              <div className="h-44 overflow-y-auto rounded-xl border border-[var(--pc-border)] bg-[var(--pc-bg)]/50 p-2">
                 {movePairs.length === 0 ? (
-                  <p className="py-5 text-center text-xs text-[var(--pc-text-muted)]">
+                  <p className="py-6 text-center text-xs text-[var(--pc-text-muted)]">
                     Match ready. Player 1 moves first.
                   </p>
                 ) : (
@@ -989,9 +909,47 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
             )}
           </div>
 
+          {/* Local Player Card (Bottom, 2P) */}
+          {!isFourPlayer && (
+            <PlayerCard
+              player={{
+                ...match.state.players[bottomSeat],
+                name: `${match.players[bottomSeat].display_name} (${match.players[bottomSeat].elo_rating})`,
+              }}
+              maxWalls={match.walls_per_player}
+              isActive={!isTerminal && match.state.currentPlayerIndex === bottomSeat}
+              isWinner={match.status === 'finished' && match.winner_seat === bottomSeat}
+              clockMs={clocksMs[bottomSeat] ?? 0}
+              hasClock={hasClock}
+              color={seatColors[bottomSeat] ?? theme.p1Color}
+            />
+          )}
+
+          {/* Reopen Results Action when completed */}
+          {isTerminal && (
+            <button
+              type="button"
+              onClick={handleReopenResults}
+              className="flex w-full items-center justify-center gap-2 rounded-xl border border-amber-400/40 bg-amber-500/15 px-3 py-2.5 text-xs font-bold text-amber-200 transition hover:bg-amber-500/25"
+            >
+              <Trophy className="h-4 w-4 text-amber-300" /> View Match Results
+            </button>
+          )}
+
+          {/* Only 2 Primary Wall Controls (Tap or Drag) */}
+          {!match.is_spectator && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-[var(--pc-text-muted)]">
+                <span>Place Wall (Tap or Drag)</span>
+                <span className="font-normal normal-case">H / V · R · Esc</span>
+              </div>
+              {renderWallControls(false)}
+            </div>
+          )}
+
           {/* Desktop Match Controls */}
           {!match.is_spectator && (
-            <div className="hidden grid-cols-2 gap-2 pt-1 lg:grid">
+            <div className="grid grid-cols-2 gap-1.5 pt-0.5">
               <button
                 type="button"
                 disabled={isTerminal || myDrawOfferSent}
@@ -1015,10 +973,10 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
         </aside>
       )}
 
-      {/* Floating pointer-following barricade ghost during inventory drag */}
+      {/* Floating pointer-following barricade ghost during wall drag */}
       <FloatingWallGhost
         drag={externalWallDrag}
-        color={seatColors[match.state.currentPlayerIndex] ?? theme.p1Color}
+        color={activeSeatColor}
       />
 
       {/* Premium Animated Match Result Modal */}

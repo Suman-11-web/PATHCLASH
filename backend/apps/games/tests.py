@@ -25,7 +25,12 @@ class PathClashMultiplayerAPITest(TestCase):
     def _register(self, client: APIClient, username: str, password: str = "StrongPass123!") -> dict:
         res = client.post(
             "/api/auth/register/",
-            {"username": username, "password": password, "display_name": username},
+            {
+                "username": username,
+                "email": f"{username}@example.com",
+                "password": password,
+                "display_name": username,
+            },
             format="json",
         )
         self.assertEqual(res.status_code, 201, res.data)
@@ -387,7 +392,12 @@ class PostMatchAndRematchLifecycleTest(TestCase):
         client = APIClient()
         res = client.post(
             "/api/auth/register/",
-            {"username": username, "password": "StrongPass123!", "display_name": username},
+            {
+                "username": username,
+                "email": f"{username}@example.com",
+                "password": "StrongPass123!",
+                "display_name": username,
+            },
             format="json",
         )
         self.assertEqual(res.status_code, 201, res.data)
@@ -759,5 +769,86 @@ class DualAuthAndRankingPrivacyTest(TestCase):
         self.assertEqual(pub_profile.status_code, 200)
         self.assertNotIn("email", pub_profile.data["profile"])
         self.assertNotIn("suman.private@example.com", str(pub_profile.data))
+
+        lobby = c_other.get("/api/games/lobby/")
+        self.assertEqual(lobby.status_code, 200)
+        self.assertNotIn("suman.private@example.com", str(lobby.data))
+        self.assertNotIn("upgraded.pro@example.com", str(lobby.data))
+
+    def test_strict_registration_validation_db_uniqueness_and_legacy_login_compat(self) -> None:
+        from django.db import IntegrityError
+
+        client = APIClient()
+
+        # Missing display_name -> structured 400
+        r_no_name = client.post(
+            "/api/auth/register/",
+            {"email": "noname@example.com", "password": "StrongPass987!"},
+            format="json",
+        )
+        self.assertEqual(r_no_name.status_code, 400)
+        self.assertIn("display_name", r_no_name.data.get("errors", {}))
+
+        # Missing email -> structured 400
+        r_no_email = client.post(
+            "/api/auth/register/",
+            {"display_name": "NoEmailUser", "password": "StrongPass987!"},
+            format="json",
+        )
+        self.assertEqual(r_no_email.status_code, 400)
+        self.assertIn("email", r_no_email.data.get("errors", {}))
+
+        # Invalid email format -> structured 400
+        r_bad_email = client.post(
+            "/api/auth/register/",
+            {"display_name": "BadEmailUser", "email": "not-an-email", "password": "StrongPass987!"},
+            format="json",
+        )
+        self.assertEqual(r_bad_email.status_code, 400)
+        self.assertIn("email", r_bad_email.data.get("errors", {}))
+
+        # Weak / numeric-only / common password -> rejected by Django password validators
+        for bad_pw in ("", "short", "12345678", "password"):
+            r_bad_pw = client.post(
+                "/api/auth/register/",
+                {"display_name": "WeakPassUser", "email": "weak@example.com", "password": bad_pw},
+                format="json",
+            )
+            self.assertEqual(r_bad_pw.status_code, 400, f"Expected 400 for password={bad_pw!r}")
+            self.assertIn("password", r_bad_pw.data.get("errors", {}))
+
+        # Guest-to-permanent upgrade also rejects incomplete payloads
+        g = client.post("/api/auth/guest/", {"display_name": "UpgradeGuest"}, format="json")
+        self.assertEqual(g.status_code, 201)
+        client.credentials(HTTP_AUTHORIZATION=f"Token {g.data['token']}")
+        r_bad_up = client.post(
+            "/api/auth/register/",
+            {"display_name": "UpgradeGuest", "password": "StrongPass987!", "upgrade_guest": True},
+            format="json",
+        )
+        self.assertEqual(r_bad_up.status_code, 400)
+        self.assertIn("email", r_bad_up.data.get("errors", {}))
+
+        # DB-level case-insensitive email uniqueness via PlayerProfile.normalized_email
+        from django.db import transaction
+
+        u1 = User.objects.create_user(username="db_uniq_1", email="CaseTest@Example.com", password="StrongPass987!")
+        PlayerProfile.objects.create(user=u1, display_name="DBUniq1", normalized_email="casetest@example.com", is_guest=False)
+        u2 = User.objects.create_user(username="db_uniq_2", email="casetest@example.com", password="StrongPass987!")
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                PlayerProfile.objects.create(user=u2, display_name="DBUniq2", normalized_email="casetest@example.com", is_guest=False)
+
+        # Legacy username-only account (no email) remains intact and can still log in
+        legacy_user = User.objects.create_user(username="legacy_player", password="LegacyPass987!")
+        PlayerProfile.objects.create(user=legacy_user, display_name="Legacy Player", normalized_email=None, is_guest=False)
+        anon = APIClient()
+        legacy_login = anon.post(
+            "/api/auth/login/",
+            {"username": "legacy_player", "password": "LegacyPass987!"},
+            format="json",
+        )
+        self.assertEqual(legacy_login.status_code, 200)
+        self.assertEqual(legacy_login.data["profile"]["display_name"], "Legacy Player")
 
 

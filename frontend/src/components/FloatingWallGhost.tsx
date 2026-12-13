@@ -14,13 +14,13 @@ export const FloatingWallGhost: React.FC<FloatingWallGhostProps> = ({ drag, colo
   if (!drag?.active) return null;
   const orientation = drag.orientation ?? 'H';
   const isTouch = drag.pointerType === 'touch';
-  const yOffset = isTouch ? -44 : 0;
+  const yOffset = isTouch ? -40 : 0;
 
   return (
     <div
       data-testid="floating-wall-ghost"
       data-orientation={orientation}
-      className="pointer-events-none fixed top-0 left-0 z-50"
+      className="pointer-events-none fixed top-0 left-0 z-50 will-change-transform"
       style={{
         transform: `translate3d(${drag.clientX}px, ${drag.clientY + yOffset}px, 0) translate(-50%, -50%)`,
       }}

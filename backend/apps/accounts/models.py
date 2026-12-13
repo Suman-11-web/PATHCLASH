@@ -29,6 +29,7 @@ class PlayerProfile(models.Model):
         related_name="profile",
     )
     display_name = models.CharField(max_length=40)
+    normalized_email = models.EmailField(max_length=254, unique=True, null=True, blank=True)
     is_guest = models.BooleanField(default=False, db_index=True)
     avatar_color = models.CharField(max_length=16, default="#8B5CF6")
     elo_rating = models.IntegerField(default=1200, db_index=True)

@@ -19,6 +19,8 @@ interface AuthState {
   login: (identifier: string, password: string) => Promise<boolean>;
   continueAsGuest: (displayName?: string) => Promise<boolean>;
   setPlayerIdentity: (displayName: string, avatarColor?: string) => Promise<boolean>;
+  updateAvatarColor: (avatarColor: string) => Promise<boolean>;
+  changePassword: (currentPassword: string, newPassword: string) => Promise<boolean>;
   ensureSession: () => Promise<string | null>;
   refreshProfile: () => Promise<void>;
   logout: () => Promise<void>;
@@ -147,6 +149,40 @@ export const useAuthStore = create<AuthState>()(
           set({
             loading: false,
             error: err instanceof Error ? err.message : 'Could not update player name.',
+          });
+          return false;
+        }
+      },
+
+      updateAvatarColor: async (avatarColor) => {
+        const token = get().token;
+        if (!token) return false;
+        set({ loading: true, error: null });
+        try {
+          const res = await api.updateMe(token, { avatar_color: avatarColor });
+          set({ profile: res.profile, loading: false });
+          return true;
+        } catch (err) {
+          set({
+            loading: false,
+            error: err instanceof Error ? err.message : 'Could not update badge color.',
+          });
+          return false;
+        }
+      },
+
+      changePassword: async (currentPassword, newPassword) => {
+        const token = get().token;
+        if (!token) return false;
+        set({ loading: true, error: null });
+        try {
+          const res = await api.changePassword(token, currentPassword, newPassword);
+          set({ token: res.token, loading: false });
+          return true;
+        } catch (err) {
+          set({
+            loading: false,
+            error: err instanceof Error ? err.message : 'Password change failed.',
           });
           return false;
         }

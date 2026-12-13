@@ -6,7 +6,10 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.contrib.auth import authenticate, get_user_model
-from django.db import transaction
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.validators import validate_email
+from django.db import IntegrityError, transaction
 from django.db.models import Count, Q, Sum
 from django.utils import timezone
 from rest_framework import status
@@ -82,6 +85,7 @@ def get_or_create_profile(user) -> PlayerProfile:
         user=user,
         defaults={
             "display_name": user.username,
+            "normalized_email": (user.email.strip().lower() or None) if user.email else None,
             "is_guest": False,
             "avatar_color": AVATAR_COLORS[user.id % len(AVATAR_COLORS)],
         },
@@ -102,43 +106,58 @@ class RegisterView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        raw_username = str(request.data.get("username", "")).strip()
-        email = str(request.data.get("email", "")).strip().lower()
-        password = str(request.data.get("password", ""))
-        display_name = str(request.data.get("display_name", raw_username)).strip()
-        avatar_color = str(request.data.get("avatar_color", "")).strip()
+        raw_username = str(request.data.get("username", "") or "").strip()
+        email = str(request.data.get("email", "") or "").strip().lower()
+        password = str(request.data.get("password", "") or "")
+        display_name = str(request.data.get("display_name", "") or "").strip()
+        avatar_color = str(request.data.get("avatar_color", "") or "").strip()
         upgrade_guest = bool(request.data.get("upgrade_guest", False))
 
-        if email and not EMAIL_RE.match(email):
-            return Response(
-                {"error": "Please enter a valid email address."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        field_errors: dict[str, list[str]] = {}
 
-        if not raw_username and not email:
-            return Response(
-                {"error": "Email or username is required."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
+        # 1. Strict display name validation (required, 2-24 chars)
         if not display_name:
-            display_name = raw_username or (email.split("@")[0] if email else "Player")
-
-        if len(display_name) < 2 or len(display_name) > 24:
-            return Response(
-                {"error": "Display name must be between 2 and 24 characters."},
-                status=status.HTTP_400_BAD_REQUEST,
+            field_errors.setdefault("display_name", []).append("Display name is required.")
+        elif len(display_name) < 2 or len(display_name) > 24:
+            field_errors.setdefault("display_name", []).append(
+                "Display name must be between 2 and 24 characters."
             )
 
+        # 2. Strict email validation (required, valid format)
+        if not email:
+            field_errors.setdefault("email", []).append("Email address is required.")
+        else:
+            try:
+                validate_email(email)
+            except DjangoValidationError:
+                field_errors.setdefault("email", []).append("Please enter a valid email address.")
+            else:
+                if not EMAIL_RE.match(email):
+                    field_errors.setdefault("email", []).append("Please enter a valid email address.")
+
+        # 3. Optional explicit username validation (if provided)
         if raw_username and not USERNAME_RE.match(raw_username):
-            return Response(
-                {"error": "Username must be 3-24 characters (letters, numbers, underscores)."},
-                status=status.HTTP_400_BAD_REQUEST,
+            field_errors.setdefault("username", []).append(
+                "Username must be 3-24 characters (letters, numbers, underscores)."
             )
 
-        if len(password) < 8:
+        # 4. Strict password validation via Django AUTH_PASSWORD_VALIDATORS
+        if not password:
+            field_errors.setdefault("password", []).append("Password is required.")
+        else:
+            candidate_user = User(
+                username=raw_username or _generate_unique_username(display_name or "player", email),
+                email=email,
+            )
+            try:
+                validate_password(password, user=candidate_user)
+            except DjangoValidationError as exc:
+                field_errors.setdefault("password", []).extend(list(exc.messages))
+
+        if field_errors:
+            first_msg = next(iter(field_errors.values()))[0]
             return Response(
-                {"error": "Password must be at least 8 characters long."},
+                {"error": first_msg, "errors": field_errors},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -152,15 +171,19 @@ class RegisterView(APIView):
 
         exclude_user_id = request.user.id if can_upgrade_guest else None
 
-        if email:
-            email_qs = User.objects.filter(email__iexact=email)
-            if exclude_user_id is not None:
-                email_qs = email_qs.exclude(id=exclude_user_id)
-            if email_qs.exists():
-                return Response(
-                    {"error": "An account with this email already exists. Please sign in instead."},
-                    status=status.HTTP_409_CONFLICT,
-                )
+        email_qs = User.objects.filter(email__iexact=email)
+        prof_email_qs = PlayerProfile.objects.filter(normalized_email=email)
+        if exclude_user_id is not None:
+            email_qs = email_qs.exclude(id=exclude_user_id)
+            prof_email_qs = prof_email_qs.exclude(user_id=exclude_user_id)
+        if email_qs.exists() or prof_email_qs.exists():
+            return Response(
+                {
+                    "error": "An account with this email already exists. Please sign in instead.",
+                    "errors": {"email": ["An account with this email already exists."]},
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
 
         if raw_username:
             uname_qs = User.objects.filter(username__iexact=raw_username)
@@ -168,47 +191,62 @@ class RegisterView(APIView):
                 uname_qs = uname_qs.exclude(id=exclude_user_id)
             if uname_qs.exists():
                 return Response(
-                    {"error": "That username is already taken."},
+                    {
+                        "error": "That username is already taken.",
+                        "errors": {"username": ["That username is already taken."]},
+                    },
                     status=status.HTTP_409_CONFLICT,
                 )
             username = raw_username
         else:
             username = _generate_unique_username(display_name, email)
 
-        with transaction.atomic():
-            if can_upgrade_guest and existing_guest_profile is not None:
-                user = request.user
-                user.username = username
-                if email:
+        try:
+            with transaction.atomic():
+                if can_upgrade_guest and existing_guest_profile is not None:
+                    user = request.user
+                    user.username = username
                     user.email = email
-                user.set_password(password)
-                user.save(update_fields=["username", "email", "password"])
-                existing_guest_profile.display_name = display_name[:24]
-                existing_guest_profile.is_guest = False
-                if re.match(r"^#[0-9a-fA-F]{6}$", avatar_color):
-                    existing_guest_profile.avatar_color = avatar_color
-                existing_guest_profile.save(update_fields=["display_name", "is_guest", "avatar_color"])
-                profile = existing_guest_profile
-                Token.objects.filter(user=user).delete()
-                token = Token.objects.create(user=user)
-            else:
-                user = User.objects.create_user(
-                    username=username,
-                    email=email,
-                    password=password,
-                )
-                chosen_color = (
-                    avatar_color
-                    if re.match(r"^#[0-9a-fA-F]{6}$", avatar_color)
-                    else AVATAR_COLORS[user.id % len(AVATAR_COLORS)]
-                )
-                profile = PlayerProfile.objects.create(
-                    user=user,
-                    display_name=display_name[:24],
-                    is_guest=False,
-                    avatar_color=chosen_color,
-                )
-                token, _ = Token.objects.get_or_create(user=user)
+                    user.set_password(password)
+                    user.save(update_fields=["username", "email", "password"])
+                    existing_guest_profile.display_name = display_name[:24]
+                    existing_guest_profile.normalized_email = email
+                    existing_guest_profile.is_guest = False
+                    if re.match(r"^#[0-9a-fA-F]{6}$", avatar_color):
+                        existing_guest_profile.avatar_color = avatar_color
+                    existing_guest_profile.save(
+                        update_fields=["display_name", "normalized_email", "is_guest", "avatar_color"]
+                    )
+                    profile = existing_guest_profile
+                    Token.objects.filter(user=user).delete()
+                    token = Token.objects.create(user=user)
+                else:
+                    user = User.objects.create_user(
+                        username=username,
+                        email=email,
+                        password=password,
+                    )
+                    chosen_color = (
+                        avatar_color
+                        if re.match(r"^#[0-9a-fA-F]{6}$", avatar_color)
+                        else AVATAR_COLORS[user.id % len(AVATAR_COLORS)]
+                    )
+                    profile = PlayerProfile.objects.create(
+                        user=user,
+                        display_name=display_name[:24],
+                        normalized_email=email,
+                        is_guest=False,
+                        avatar_color=chosen_color,
+                    )
+                    token, _ = Token.objects.get_or_create(user=user)
+        except IntegrityError:
+            return Response(
+                {
+                    "error": "An account with this email or username already exists.",
+                    "errors": {"email": ["An account with this email already exists."]},
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
 
         return Response(
             {"token": token.key, "profile": serialize_profile(profile, include_private=True)},
@@ -383,8 +421,21 @@ class PasswordResetRequestView(APIView):
     throttle_scope = "auth"
 
     def post(self, request):
-        username = str(request.data.get("username", "")).strip()
-        user = User.objects.filter(username__iexact=username).first()
+        identifier = str(
+            request.data.get("email")
+            or request.data.get("identifier")
+            or request.data.get("username")
+            or ""
+        ).strip()
+        user = None
+        if identifier:
+            if "@" in identifier:
+                user = User.objects.filter(email__iexact=identifier).first()
+            else:
+                user = (
+                    User.objects.filter(username__iexact=identifier).first()
+                    or User.objects.filter(email__iexact=identifier).first()
+                )
         debug_token = None
         if user:
             prof = get_or_create_profile(user)
@@ -395,7 +446,7 @@ class PasswordResetRequestView(APIView):
 
         payload = {
             "status": "requested",
-            "message": "If a matching registered account exists, a password reset token has been generated.",
+            "message": "If a matching permanent account exists, password recovery instructions have been issued.",
         }
         if settings.DEBUG and debug_token:
             payload["debug_reset_token"] = debug_token

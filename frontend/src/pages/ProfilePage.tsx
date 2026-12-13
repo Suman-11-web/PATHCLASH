@@ -2,10 +2,14 @@ import React, { useEffect, useState } from 'react';
 import {
   Award,
   Ban,
+  Check,
+  Eye,
+  EyeOff,
   Flag,
   Flame,
   KeyRound,
   Lock,
+  Palette,
   PlayCircle,
   Shield,
   Sparkles,
@@ -23,8 +27,13 @@ import {
 } from '../services/api';
 import { useAuthStore } from '../stores/useAuthStore';
 
+const AVATAR_SWATCHES = ['#8B5CF6', '#22D3EE', '#22C55E', '#F59E0B', '#EC4899', '#3B82F6'];
+
+export type ProfileSectionTarget = 'overview' | 'history' | 'settings' | 'password';
+
 interface ProfilePageProps {
   username: string | null;
+  initialSection?: ProfileSectionTarget;
   onOpenReplay: (matchId: string) => void;
   onOpenNameModal: () => void;
 }
@@ -90,12 +99,21 @@ const EloChart: React.FC<{ history: RatingHistoryPointDTO[]; currentElo: number 
 
 export const ProfilePage: React.FC<ProfilePageProps> = ({
   username,
+  initialSection = 'overview',
   onOpenReplay,
   onOpenNameModal,
 }) => {
-  const { profile: myProfile, token, logout } = useAuthStore();
+  const {
+    profile: myProfile,
+    token,
+    logout,
+    updateAvatarColor,
+    changePassword,
+  } = useAuthStore();
   const targetUsername = username || myProfile?.username || null;
-  const isOwnProfile = Boolean(myProfile && targetUsername && myProfile.username.toLowerCase() === targetUsername.toLowerCase());
+  const isOwnProfile = Boolean(
+    myProfile && targetUsername && myProfile.username.toLowerCase() === targetUsername.toLowerCase()
+  );
 
   const [data, setData] = useState<PublicProfileDTO | null>(null);
   const [loading, setLoading] = useState(Boolean(targetUsername));
@@ -109,6 +127,9 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [currentPw, setCurrentPw] = useState('');
   const [newPw, setNewPw] = useState('');
+  const [showCurrentPw, setShowCurrentPw] = useState(false);
+  const [showNewPw, setShowNewPw] = useState(false);
+  const [pwBusy, setPwBusy] = useState(false);
   const [deletePw, setDeletePw] = useState('');
   const [reportOpen, setReportOpen] = useState(false);
   const [reportCategory, setReportCategory] = useState('stalling');
@@ -150,6 +171,19 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     api.listBlocks(token).then((r) => setBlockedList(r.blocked_players)).catch(() => {});
   }, [isOwnProfile, token]);
 
+  useEffect(() => {
+    if (!data || initialSection === 'overview') return;
+    const sectionIdMap: Record<Exclude<ProfileSectionTarget, 'overview'>, string> = {
+      history: 'match-history',
+      settings: 'account-settings',
+      password: 'change-password',
+    };
+    const el = document.getElementById(sectionIdMap[initialSection]);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [data, initialSection]);
+
   if (!targetUsername) {
     return (
       <div className="mx-auto max-w-lg px-4 py-14 text-center">
@@ -157,7 +191,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           <UserRound className="mx-auto h-10 w-10 text-[#8B5CF6]" />
           <h1 className="mt-3 text-lg font-bold text-[var(--pc-text)]">Your Player Profile</h1>
           <p className="mt-1.5 text-xs text-[var(--pc-text-muted)]">
-            Choose a player name to track your match history, achievements, puzzle streaks, and replays.
+            Choose a player name or sign in to track your match history, achievements, puzzle streaks, and replays.
           </p>
           <div className="mt-5 flex justify-center">
             <button
@@ -166,7 +200,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
               onClick={onOpenNameModal}
               className="rounded-lg bg-[#8B5CF6] px-5 py-2.5 text-xs font-bold text-white transition hover:bg-[#7C3AED]"
             >
-              Set Player Name
+              Player Account
             </button>
           </div>
         </div>
@@ -191,6 +225,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   }
 
   const p = data.profile;
+  const displayAvatarColor = isOwnProfile && myProfile?.avatar_color ? myProfile.avatar_color : p.avatar_color;
   const division = p.division ?? { id: 'silver', label: 'Silver', color: '#94A3B8' };
   const unlockedCount = data.achievements.filter((a) => a.unlocked).length;
 
@@ -205,16 +240,29 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     }
   };
 
+  const handleAvatarColorChange = async (swatch: string) => {
+    const ok = await updateAvatarColor(swatch);
+    if (ok) {
+      setData((prev) =>
+        prev ? { ...prev, profile: { ...prev.profile, avatar_color: swatch } } : prev
+      );
+      setActionMsg('Badge color updated.');
+    }
+  };
+
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!token) return;
-    try {
-      await api.changePassword(token, currentPw, newPw);
+    if (!token || pwBusy) return;
+    setPwBusy(true);
+    setActionMsg(null);
+    const ok = await changePassword(currentPw, newPw);
+    setPwBusy(false);
+    if (ok) {
       setCurrentPw('');
       setNewPw('');
-      setActionMsg('Password updated and session token rotated.');
-    } catch (err) {
-      setActionMsg(err instanceof Error ? err.message : 'Password change failed.');
+      setActionMsg('Password updated and session refreshed.');
+    } else {
+      setActionMsg(useAuthStore.getState().error || 'Password change failed.');
     }
   };
 
@@ -255,7 +303,10 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   return (
     <div className="mx-auto w-full max-w-6xl space-y-6 px-4 py-5 pb-24 lg:py-7 lg:pb-8">
       {actionMsg && (
-        <div className="rounded-xl border border-[#8B5CF6]/40 bg-[#8B5CF6]/15 px-4 py-2.5 text-xs font-semibold text-[#E9D5FF]">
+        <div
+          data-testid="profile-action-msg"
+          className="rounded-xl border border-[#8B5CF6]/40 bg-[#8B5CF6]/15 px-4 py-2.5 text-xs font-semibold text-[#E9D5FF]"
+        >
           {actionMsg}
         </div>
       )}
@@ -266,7 +317,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           <div className="flex items-center gap-4">
             <div
               className="flex h-14 w-14 items-center justify-center rounded-2xl text-xl font-extrabold text-white shadow-lg"
-              style={{ backgroundColor: p.avatar_color }}
+              style={{ backgroundColor: displayAvatarColor }}
             >
               {p.display_name.slice(0, 2).toUpperCase()}
             </div>
@@ -462,7 +513,10 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           </div>
 
           {/* Filterable Match History */}
-          <div className="rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-5">
+          <div
+            id="match-history"
+            className="scroll-mt-16 rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-5"
+          >
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <Trophy className="h-4 w-4 text-emerald-400" />
@@ -552,89 +606,153 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         </>
       )}
 
-      {/* Own Account Security, Privacy & Blocked Players */}
+      {/* Own Account Settings, Badge Color, Privacy & Password Security */}
       {isOwnProfile && token && (
-        <div className="grid gap-6 lg:grid-cols-2">
-          {privacy && (
-            <div className="space-y-3 rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-5">
-              <div className="flex items-center gap-2 text-sm font-bold text-[var(--pc-text)]">
-                <Lock className="h-4 w-4 text-[#22D3EE]" /> Privacy Controls
-              </div>
-              {(
-                [
-                  ['profile_public', 'Public Profile & Match History'],
-                  ['show_online_status', 'Show Online Presence'],
-                  ['default_public_replays', 'Make New Replays Public by Default'],
-                  ['allow_friend_requests', 'Allow Private Room Invites'],
-                ] as Array<[keyof PlayerPrivacyDTO, string]>
-              ).map(([key, label]) => (
-                <label key={key} className="flex items-center justify-between rounded-xl bg-[var(--pc-bg)]/50 px-3.5 py-2.5 text-xs">
-                  <span className="font-semibold text-[var(--pc-text)]">{label}</span>
-                  <input
-                    type="checkbox"
-                    checked={privacy[key]}
-                    onChange={() => void handleTogglePrivacy(key)}
-                    className="h-4 w-4 accent-[#8B5CF6]"
-                  />
-                </label>
-              ))}
-
-              {blockedList.length > 0 && (
-                <div className="pt-2">
-                  <div className="text-xs font-bold text-[var(--pc-text-muted)]">Blocked Players</div>
-                  <div className="mt-1.5 space-y-1">
-                    {blockedList.map((b) => (
-                      <div key={b.username} className="flex items-center justify-between rounded-lg bg-[var(--pc-bg)]/50 px-3 py-1.5 text-xs">
-                        <span>@{b.username}</span>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await api.unblockPlayer(token, b.username);
-                            setBlockedList((prev) => prev.filter((x) => x.username !== b.username));
-                          }}
-                          className="text-[11px] font-bold text-[#A78BFA] hover:underline"
-                        >
-                          Unblock
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
+        <div id="account-settings" className="scroll-mt-16 grid gap-6 lg:grid-cols-2">
           <div className="space-y-4 rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-5">
+            {/* Badge Color Customization (moved out of Auth Modal into Profile Settings) */}
+            <div data-testid="profile-badge-color-section">
+              <div className="flex items-center gap-2 text-sm font-bold text-[var(--pc-text)]">
+                <Palette className="h-4 w-4 text-[#8B5CF6]" /> Badge Color
+              </div>
+              <p className="mt-1 text-[11px] text-[var(--pc-text-muted)]">
+                Choose the accent color shown on your player avatar across lobbies and matches.
+              </p>
+              <div className="mt-2.5 flex items-center gap-2.5">
+                {AVATAR_SWATCHES.map((swatch) => {
+                  const selected = displayAvatarColor.toLowerCase() === swatch.toLowerCase();
+                  return (
+                    <button
+                      key={swatch}
+                      type="button"
+                      data-testid={`badge-swatch-${swatch.replace('#', '')}`}
+                      onClick={() => void handleAvatarColorChange(swatch)}
+                      aria-label={`Select badge color ${swatch}`}
+                      className={`flex h-8 w-8 items-center justify-center rounded-full transition ${
+                        selected
+                          ? 'ring-2 ring-[#8B5CF6] ring-offset-2 ring-offset-[var(--pc-surface)]'
+                          : 'hover:scale-105'
+                      }`}
+                      style={{ backgroundColor: swatch }}
+                    >
+                      {selected && <Check className="h-4 w-4 text-white" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {privacy && (
+              <div className="space-y-2.5 border-t border-[var(--pc-border)] pt-4">
+                <div className="flex items-center gap-2 text-sm font-bold text-[var(--pc-text)]">
+                  <Lock className="h-4 w-4 text-[#22D3EE]" /> Privacy Controls
+                </div>
+                {(
+                  [
+                    ['profile_public', 'Public Profile & Match History'],
+                    ['show_online_status', 'Show Online Presence'],
+                    ['default_public_replays', 'Make New Replays Public by Default'],
+                    ['allow_friend_requests', 'Allow Private Room Invites'],
+                  ] as Array<[keyof PlayerPrivacyDTO, string]>
+                ).map(([key, label]) => (
+                  <label key={key} className="flex items-center justify-between rounded-xl bg-[var(--pc-bg)]/50 px-3.5 py-2.5 text-xs">
+                    <span className="font-semibold text-[var(--pc-text)]">{label}</span>
+                    <input
+                      type="checkbox"
+                      checked={privacy[key]}
+                      onChange={() => void handleTogglePrivacy(key)}
+                      className="h-4 w-4 accent-[#8B5CF6]"
+                    />
+                  </label>
+                ))}
+
+                {blockedList.length > 0 && (
+                  <div className="pt-2">
+                    <div className="text-xs font-bold text-[var(--pc-text-muted)]">Blocked Players</div>
+                    <div className="mt-1.5 space-y-1">
+                      {blockedList.map((b) => (
+                        <div key={b.username} className="flex items-center justify-between rounded-lg bg-[var(--pc-bg)]/50 px-3 py-1.5 text-xs">
+                          <span>@{b.username}</span>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await api.unblockPlayer(token, b.username);
+                              setBlockedList((prev) => prev.filter((x) => x.username !== b.username));
+                            }}
+                            className="text-[11px] font-bold text-[#A78BFA] hover:underline"
+                          >
+                            Unblock
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div
+            id="change-password"
+            className="scroll-mt-16 space-y-4 rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-5"
+          >
             {!myProfile?.is_guest && (
               <form onSubmit={handleChangePassword} className="space-y-2.5">
                 <div className="flex items-center gap-2 text-sm font-bold text-[var(--pc-text)]">
                   <KeyRound className="h-4 w-4 text-[#8B5CF6]" /> Change Password
                 </div>
-                <input
-                  type="password"
-                  placeholder="Current password"
-                  value={currentPw}
-                  onChange={(e) => setCurrentPw(e.target.value)}
-                  required
-                  className="w-full rounded-xl border border-[var(--pc-border)] bg-[var(--pc-bg)] px-3 py-2 text-xs"
-                />
-                <input
-                  type="password"
-                  placeholder="New password (min 8 chars)"
-                  value={newPw}
-                  onChange={(e) => setNewPw(e.target.value)}
-                  minLength={8}
-                  required
-                  className="w-full rounded-xl border border-[var(--pc-border)] bg-[var(--pc-bg)] px-3 py-2 text-xs"
-                />
-                <button type="submit" className="rounded-xl bg-[#8B5CF6] px-4 py-2 text-xs font-bold text-white">
-                  Update Password
+                <div className="relative">
+                  <input
+                    data-testid="current-password-input"
+                    type={showCurrentPw ? 'text' : 'password'}
+                    placeholder="Current password"
+                    value={currentPw}
+                    onChange={(e) => setCurrentPw(e.target.value)}
+                    required
+                    className="w-full rounded-xl border border-[var(--pc-border)] bg-[var(--pc-bg)] py-2 pl-3 pr-9 text-xs text-[var(--pc-text)]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowCurrentPw((s) => !s)}
+                    aria-label={showCurrentPw ? 'Hide current password' : 'Show current password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--pc-text-muted)]"
+                  >
+                    {showCurrentPw ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  </button>
+                </div>
+                <div className="relative">
+                  <input
+                    data-testid="new-password-input"
+                    type={showNewPw ? 'text' : 'password'}
+                    placeholder="New password (min 8 chars)"
+                    value={newPw}
+                    onChange={(e) => setNewPw(e.target.value)}
+                    minLength={8}
+                    required
+                    className="w-full rounded-xl border border-[var(--pc-border)] bg-[var(--pc-bg)] py-2 pl-3 pr-9 text-xs text-[var(--pc-text)]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewPw((s) => !s)}
+                    aria-label={showNewPw ? 'Hide new password' : 'Show new password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--pc-text-muted)]"
+                  >
+                    {showNewPw ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  </button>
+                </div>
+                <button
+                  type="submit"
+                  data-testid="update-password-btn"
+                  disabled={pwBusy || !currentPw || newPw.length < 8}
+                  className="rounded-xl bg-[#8B5CF6] px-4 py-2 text-xs font-bold text-white transition hover:bg-[#7C3AED] disabled:opacity-50"
+                >
+                  {pwBusy ? 'Updating…' : 'Update Password'}
                 </button>
               </form>
             )}
 
             <div className="border-t border-[var(--pc-border)] pt-3">
-              <div className="flex items-center gap-2 text-xs font-bold text-red-300">
+              <div className="flex items-center gap-2 text-xs font-bold text-red-400">
                 <Trash2 className="h-3.5 w-3.5" /> Danger Zone — Delete Account
               </div>
               {!myProfile?.is_guest && (
@@ -643,13 +761,13 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                   placeholder="Confirm password to permanently delete account"
                   value={deletePw}
                   onChange={(e) => setDeletePw(e.target.value)}
-                  className="mt-2 w-full rounded-xl border border-red-500/30 bg-[var(--pc-bg)] px-3 py-2 text-xs"
+                  className="mt-2 w-full rounded-xl border border-red-500/30 bg-[var(--pc-bg)] px-3 py-2 text-xs text-[var(--pc-text)]"
                 />
               )}
               <button
                 type="button"
                 onClick={() => void handleDeleteAccount()}
-                className="mt-2 rounded-xl border border-red-500/40 bg-red-500/15 px-3.5 py-2 text-xs font-bold text-red-200 hover:bg-red-500/25"
+                className="mt-2 rounded-xl border border-red-500/40 bg-red-500/15 px-3.5 py-2 text-xs font-bold text-red-300 hover:bg-red-500/25"
               >
                 {myProfile?.is_guest ? 'Delete Guest Session' : 'Permanently Delete Account'}
               </button>

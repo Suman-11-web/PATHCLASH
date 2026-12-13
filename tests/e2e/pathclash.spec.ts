@@ -52,8 +52,9 @@ test.describe('PathClash Phase 1, 2 & 3 E2E Suite', () => {
       );
       expect(matchOverflow).toBe(false);
 
-      await page.getByRole('button', { name: 'H-Wall', exact: true }).click();
-      await expect(page.getByRole('button', { name: 'H-Wall', exact: true })).toBeVisible();
+      await page.getByTestId('wall-control-h').click();
+      await expect(page.getByTestId('wall-control-h')).toBeVisible();
+      await expect(page.getByTestId('wall-confirm-bar')).toHaveCount(0);
     } finally {
       await browser.close();
     }
@@ -544,15 +545,17 @@ test.describe('PathClash Phase 1, 2 & 3 E2E Suite', () => {
       await page.mouse.up();
       await expect(page.getByText('1 plies')).toBeVisible();
 
-      // Stage wall in H-Wall mode -> Rotate -> Confirm
-      await page.getByRole('button', { name: 'H-Wall', exact: true }).click();
+      // Select Horizontal wall control -> click legal gap -> commits IMMEDIATELY (zero confirmation bar)
+      await page.getByTestId('desktop-wall-control-h').click();
       const gapPt = toClient(26 + 3 * 64 + 26, 26 + 3 * 64 + 52 + 6);
       await page.mouse.click(gapPt.x, gapPt.y);
-      await expect(page.getByTestId('wall-confirm-bar')).toBeVisible();
-      await expect(page.getByTestId('wall-confirm-bar')).toContainText('Horizontal');
-      await page.getByTestId('wall-rotate-btn').click();
-      await expect(page.getByTestId('wall-confirm-bar')).toContainText('Vertical');
-      await page.getByTestId('wall-confirm-btn').click();
+      await expect(page.getByTestId('wall-confirm-bar')).toHaveCount(0);
+      await expect(page.getByText('2 plies')).toBeVisible();
+
+      // Selecting Vertical wall control then clicking active pawn cancels wall mode cleanly
+      await page.getByTestId('desktop-wall-control-v').click();
+      const p1NowPt = toClient(26 + 4 * 64 + 26, 26 + 7 * 64 + 26);
+      await page.mouse.click(p1NowPt.x, p1NowPt.y);
       await expect(page.getByText('2 plies')).toBeVisible();
     } finally {
       await browser.close();
@@ -604,8 +607,9 @@ test.describe('PathClash Phase 1, 2 & 3 E2E Suite', () => {
       // 1. Name-only identity: zero Sign In / Sign Up / Upgrade Plan buttons
       await expect(page.getByRole('button', { name: /Sign In|Sign Up|Upgrade Account|Upgrade Plan/i })).toHaveCount(0);
 
-      // Update player display name via PlayerNameModal
+      // Update player display name via redesigned PlayerNameModal -> Continue as Guest
       await page.getByTestId('sidebar-identity-btn').click();
+      await page.getByTestId('auth-choose-guest').click();
       const nameInput = page.getByTestId('player-name-input');
       await expect(nameInput).toBeVisible();
       await nameInput.fill('GrandmasterV2');
@@ -719,15 +723,18 @@ test.describe('PathClash Phase 1, 2 & 3 E2E Suite', () => {
         y: box!.y + (sy / viewSize) * box!.height,
       });
 
-      // 1. Drag explicit Horizontal Barricade handle (drag-wall-h) onto board
-      const hBtn = page.getByTestId('drag-wall-h').last();
+      // Distraction-free desktop match: global sidebar is hidden
+      await expect(page.getByTestId('desktop-sidebar')).toHaveCount(0);
+
+      // 1. Drag unified Horizontal wall control onto board -> commits immediately (zero confirm bar)
+      const hBtn = page.getByTestId('desktop-wall-control-h');
       await expect(hBtn).toBeVisible();
       const hBtnBox = await hBtn.boundingBox();
       const hDrop = toClient(26 + 3 * 64 + 26, 26 + 3 * 64 + 52 + 6);
 
       await page.mouse.move(hBtnBox!.x + hBtnBox!.width / 2, hBtnBox!.y + hBtnBox!.height / 2);
       await page.mouse.down();
-      await page.mouse.move(hDrop.x, hDrop.y, { steps: 6 });
+      await page.mouse.move(hDrop.x, hDrop.y, { steps: 8 });
       await expect(page.getByTestId('floating-wall-ghost')).toBeVisible();
       await expect(page.getByTestId('floating-wall-ghost')).toHaveAttribute('data-orientation', 'H');
       await expect(board).toHaveAttribute('data-interaction-state', 'WALL_DRAGGING');
@@ -735,16 +742,17 @@ test.describe('PathClash Phase 1, 2 & 3 E2E Suite', () => {
 
       await expect(page.getByText('1 plies')).toBeVisible({ timeout: 5000 });
       await expect(page.getByTestId('floating-wall-ghost')).toHaveCount(0);
+      await expect(page.getByTestId('wall-confirm-bar')).toHaveCount(0);
 
-      // 2. Drag explicit Vertical Barricade handle (drag-wall-v) for Player 2
-      const vBtn = page.getByTestId('drag-wall-v').first();
+      // 2. Drag unified Vertical wall control for Player 2 -> commits immediately
+      const vBtn = page.getByTestId('desktop-wall-control-v');
       await expect(vBtn).toBeVisible();
       const vBtnBox = await vBtn.boundingBox();
       const vDrop = toClient(26 + 2 * 64 + 52 + 6, 26 + 4 * 64 + 26);
 
       await page.mouse.move(vBtnBox!.x + vBtnBox!.width / 2, vBtnBox!.y + vBtnBox!.height / 2);
       await page.mouse.down();
-      await page.mouse.move(vDrop.x, vDrop.y, { steps: 6 });
+      await page.mouse.move(vDrop.x, vDrop.y, { steps: 8 });
       await expect(page.getByTestId('floating-wall-ghost')).toHaveAttribute('data-orientation', 'V');
       await page.mouse.up();
 
@@ -935,7 +943,7 @@ test.describe('PathClash Phase 1, 2 & 3 E2E Suite', () => {
       await mPage.getByLabel('PathClash Game Board').locator('circle[r="6.5"]').first().click({
         force: true,
       });
-      await expect(mPage.getByText('1 plies')).toBeVisible();
+      await expect(mPage.getByTestId('mobile-turn-status')).toContainText('Player 2');
 
       // Resign via mobile bottom bar -> local winner modal opens automatically without scrolling
       await mPage.getByRole('button', { name: 'Resign' }).click();
@@ -1120,24 +1128,38 @@ test.describe('PathClash Phase 1, 2 & 3 E2E Suite', () => {
       await page.getByTitle('Switch to Dark Mode').click();
       await expect(page.locator('html')).not.toHaveClass(/light/);
 
-      // 6. Dual Auth: Register Permanent Account (Name + Email + Password) -> Sign Out -> Email Login
+      // 6. Redesigned Auth: Chooser (no 3-tab bar) -> Create Account -> Account Menu -> Sign Out -> Log In
       await page.getByTestId('sidebar-identity-btn').click();
-      await page.getByTestId('auth-tab-register').click();
+      await expect(page.getByTestId('auth-choose-view')).toBeVisible();
+      await expect(page.getByTestId('auth-tab-guest')).toHaveCount(0);
+      await page.screenshot({ path: '/tmp/pathclash-verify/auth-chooser.png' });
+
+      await page.getByTestId('auth-choose-register').click();
       await page.getByTestId('register-name-input').fill(uniqueName);
       await page.getByTestId('register-email-input').fill(uniqueEmail);
       await page.getByTestId('register-password-input').fill('StrongPass123!');
+      await page.getByTestId('toggle-register-password').click();
+      await expect(page.getByTestId('register-password-input')).toHaveAttribute('type', 'text');
       await page.getByTestId('submit-email-register-btn').click();
 
       await expect(page.getByTestId('sidebar-identity-btn')).toContainText(uniqueName, { timeout: 6000 });
 
-      // Reopen modal -> verify Permanent Account banner -> Sign Out (modal stays open for quick re-login)
+      // Reopen modal -> verify Permanent Account Menu (Profile, Match History, Account Settings, Change Password, Sign Out)
       await page.getByTestId('sidebar-identity-btn').click();
+      await expect(page.getByTestId('permanent-account-menu')).toBeVisible();
       await expect(page.getByTestId('permanent-account-banner')).toContainText(uniqueEmail);
-      await page.getByTestId('account-logout-btn').click();
-      await expect(page.getByTestId('permanent-account-banner')).toHaveCount(0);
+      await expect(page.getByTestId('account-menu-profile')).toBeVisible();
+      await expect(page.getByTestId('account-menu-history')).toBeVisible();
+      await expect(page.getByTestId('account-menu-settings')).toBeVisible();
+      await expect(page.getByTestId('account-menu-password')).toBeVisible();
+      await page.screenshot({ path: '/tmp/pathclash-verify/account-menu.png' });
 
-      // Sign back in via Email Login tab directly inside the open modal
-      await page.getByTestId('auth-tab-login').click();
+      await page.getByTestId('account-logout-btn').click();
+      await expect(page.getByTestId('permanent-account-menu')).toHaveCount(0);
+
+      // Sign back in via Log In view
+      await page.getByTestId('sidebar-identity-btn').click();
+      await page.getByTestId('auth-choose-login').click();
       await page.getByTestId('login-email-input').fill(uniqueEmail);
       await page.getByTestId('login-password-input').fill('StrongPass123!');
       await page.getByTestId('submit-email-login-btn').click();
@@ -1164,6 +1186,321 @@ test.describe('PathClash Phase 1, 2 & 3 E2E Suite', () => {
       expect(pageErrors).toEqual([]);
     } finally {
       await browser.close();
+    }
+  });
+
+  test('Redesign Verification: Profile Badge Color, Token-Rotating Password Change & Compact Mobile Immediate Wall Placement', async () => {
+    const browser = await chromium.launch(LAUNCH_OPTS);
+    const uniqueEmail = `rotate_${Date.now()}@example.com`;
+    const uniqueName = `Rotate${Date.now().toString().slice(-4)}`;
+    try {
+      const dCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      const dPage = await dCtx.newPage();
+      await dPage.goto(APP_URL);
+      await dPage.getByTestId('sidebar-identity-btn').click();
+      await dPage.getByTestId('auth-choose-register').click();
+      await dPage.getByTestId('register-name-input').fill(uniqueName);
+      await dPage.getByTestId('register-email-input').fill(uniqueEmail);
+      await dPage.getByTestId('register-password-input').fill('InitialPass123!');
+      await dPage.getByTestId('submit-email-register-btn').click();
+      await expect(dPage.getByTestId('sidebar-identity-btn')).toContainText(uniqueName, { timeout: 6000 });
+
+      await dPage.getByTestId('sidebar-identity-btn').click();
+      await dPage.getByTestId('account-menu-settings').click();
+      await expect(dPage.getByTestId('profile-badge-color-section')).toBeVisible({ timeout: 6000 });
+      await dPage.getByTestId('badge-swatch-22C55E').click();
+      await expect(dPage.getByTestId('profile-action-msg')).toContainText('Badge color updated');
+
+      await dPage.getByTestId('current-password-input').fill('InitialPass123!');
+      await dPage.getByTestId('new-password-input').fill('RotatedPass456!');
+      await dPage.getByTestId('update-password-btn').click();
+      await expect(dPage.getByTestId('profile-action-msg')).toContainText('Password updated', { timeout: 6000 });
+
+      await dPage.reload();
+      await expect(dPage.getByTestId('sidebar-identity-btn')).toContainText(uniqueName, { timeout: 6000 });
+    } finally {
+      await browser.close();
+    }
+
+    const mBrowser = await chromium.launch(LAUNCH_OPTS);
+    try {
+      const mCtx = await mBrowser.newContext({
+        viewport: { width: 390, height: 844 },
+        hasTouch: true,
+        isMobile: true,
+      });
+      const mPage = await mCtx.newPage();
+      await mPage.goto(APP_URL);
+      await mPage.getByTestId('play-local-btn').click();
+
+      const board = mPage.getByTestId('game-board');
+      const svg = board.locator('svg');
+      await expect(svg).toBeVisible();
+      await expect(mPage.getByTestId('wall-control-h')).toBeVisible();
+      await expect(mPage.getByTestId('wall-control-v')).toBeVisible();
+      await expect(mPage.getByTestId('wall-confirm-bar')).toHaveCount(0);
+
+      const overflow = await mPage.evaluate(
+        () => document.documentElement.scrollWidth > window.innerWidth
+      );
+      expect(overflow).toBe(false);
+      await mPage.screenshot({ path: '/tmp/pathclash-verify/mobile-compact-match.png' });
+
+      const box = await svg.boundingBox();
+      const viewSize = 616;
+      const toClient = (sx: number, sy: number) => ({
+        x: box!.x + (sx / viewSize) * box!.width,
+        y: box!.y + (sy / viewSize) * box!.height,
+      });
+
+      await mPage.getByTestId('wall-control-h').click();
+      const hGap = toClient(26 + 3 * 64 + 26, 26 + 3 * 64 + 52 + 6);
+      await mPage.mouse.click(hGap.x, hGap.y);
+      await expect(mPage.getByTestId('wall-confirm-bar')).toHaveCount(0);
+      await expect(mPage.getByTestId('walls-remaining-0').first()).toHaveText('9/10', { timeout: 5000 });
+      await expect(mPage.getByTestId('mobile-turn-status')).toContainText('Player 2');
+
+      const vBtn = mPage.getByTestId('wall-control-v');
+      const vBox = await vBtn.boundingBox();
+      await mPage.mouse.move(vBox!.x + vBox!.width / 2, vBox!.y + vBox!.height / 2);
+      await mPage.mouse.down();
+      await mPage.mouse.move(10, 10, { steps: 6 });
+      await mPage.mouse.up();
+      await expect(mPage.getByTestId('walls-remaining-1').first()).toHaveText('10/10');
+      await expect(mPage.getByTestId('mobile-turn-status')).toContainText('Player 2');
+    } finally {
+      await mBrowser.close();
+    }
+  });
+
+  test('Mobile Touch Regression: Genuine touch tap/drag H & V walls, pawn drag, invalid drops & rotated-board coordinates', async () => {
+    const dispatchTouchDrag = async (
+      cdp: Awaited<ReturnType<import('@playwright/test').BrowserContext['newCDPSession']>>,
+      page: import('@playwright/test').Page,
+      startX: number,
+      startY: number,
+      endX: number,
+      endY: number,
+      steps = 12
+    ) => {
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x: Math.round(startX), y: Math.round(startY), id: 1 }],
+      });
+      for (let s = 1; s <= steps; s++) {
+        await cdp.send('Input.dispatchTouchEvent', {
+          type: 'touchMove',
+          touchPoints: [
+            {
+              x: Math.round(startX + ((endX - startX) * s) / steps),
+              y: Math.round(startY + ((endY - startY) * s) / steps),
+              id: 1,
+            },
+          ],
+        });
+        await page.waitForTimeout(16);
+      }
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+      });
+    };
+
+    // Part A: Local 2P genuine touch tap & drag for H/V walls, pawn drag, and invalid drop rejection
+    const mBrowser = await chromium.launch(LAUNCH_OPTS);
+    try {
+      const mCtx = await mBrowser.newContext({
+        viewport: { width: 390, height: 844 },
+        hasTouch: true,
+        isMobile: true,
+        deviceScaleFactor: 3,
+      });
+      const mPage = await mCtx.newPage();
+      const cdp = await mCtx.newCDPSession(mPage);
+
+      await mPage.goto(APP_URL);
+      await mPage.getByTestId('play-local-btn').tap();
+
+      const board = mPage.getByTestId('game-board');
+      const svg = board.locator('svg');
+      await expect(svg).toBeVisible();
+      await expect(mPage.getByTestId('wall-confirm-bar')).toHaveCount(0);
+
+      await mPage.evaluate(() => {
+        (window as unknown as { __touchPtrs: string[] }).__touchPtrs = [];
+        window.addEventListener(
+          'pointerdown',
+          (e: PointerEvent) => {
+            (window as unknown as { __touchPtrs: string[] }).__touchPtrs.push(e.pointerType);
+          },
+          true
+        );
+      });
+
+      const box = await svg.boundingBox();
+      expect(box).toBeTruthy();
+      const viewSize = 616;
+      const toClient = (sx: number, sy: number) => ({
+        x: box!.x + (sx / viewSize) * box!.width,
+        y: box!.y + (sy / viewSize) * box!.height,
+      });
+
+      // 1. P1: Horizontal wall TAP placement -> immediate commit, 10/10 -> 9/10, turn -> Player 2
+      await mPage.getByTestId('wall-control-h').tap();
+      const hTapGap = toClient(26 + 1 * 64 + 26, 26 + 2 * 64 + 52 + 6);
+      await mPage.touchscreen.tap(hTapGap.x, hTapGap.y);
+      await expect(mPage.getByTestId('wall-confirm-bar')).toHaveCount(0);
+      await expect(mPage.getByTestId('walls-remaining-0').first()).toHaveText('9/10', { timeout: 5000 });
+      await expect(mPage.getByTestId('mobile-turn-status')).toContainText('Player 2');
+
+      // 2. P2: Vertical wall TAP placement -> immediate commit, 10/10 -> 9/10, turn -> Player 1
+      await mPage.getByTestId('wall-control-v').tap();
+      const vTapGap = toClient(26 + 1 * 64 + 52 + 6, 26 + 5 * 64 + 26);
+      await mPage.touchscreen.tap(vTapGap.x, vTapGap.y);
+      await expect(mPage.getByTestId('wall-confirm-bar')).toHaveCount(0);
+      await expect(mPage.getByTestId('walls-remaining-1').first()).toHaveText('9/10', { timeout: 5000 });
+      await expect(mPage.getByTestId('mobile-turn-status')).toContainText('Player 1');
+
+      // 3. P1: Horizontal wall DRAG placement (with +40px finger-lift compensation) -> 9/10 -> 8/10
+      const hBtnBox = await mPage.getByTestId('wall-control-h').boundingBox();
+      const hDragGap = toClient(26 + 5 * 64 + 26, 26 + 3 * 64 + 52 + 6);
+      await dispatchTouchDrag(
+        cdp,
+        mPage,
+        hBtnBox!.x + hBtnBox!.width / 2,
+        hBtnBox!.y + hBtnBox!.height / 2,
+        hDragGap.x,
+        hDragGap.y + 40
+      );
+      await expect(mPage.getByTestId('wall-confirm-bar')).toHaveCount(0);
+      await expect(mPage.getByTestId('walls-remaining-0').first()).toHaveText('8/10', { timeout: 5000 });
+      await expect(mPage.getByTestId('mobile-turn-status')).toContainText('Player 2');
+
+      // 4. P2: Vertical wall DRAG placement (with +40px finger-lift compensation) -> 9/10 -> 8/10
+      const vBtnBox = await mPage.getByTestId('wall-control-v').boundingBox();
+      const vDragGap = toClient(26 + 5 * 64 + 52 + 6, 26 + 5 * 64 + 26);
+      await dispatchTouchDrag(
+        cdp,
+        mPage,
+        vBtnBox!.x + vBtnBox!.width / 2,
+        vBtnBox!.y + vBtnBox!.height / 2,
+        vDragGap.x,
+        vDragGap.y + 40
+      );
+      await expect(mPage.getByTestId('wall-confirm-bar')).toHaveCount(0);
+      await expect(mPage.getByTestId('walls-remaining-1').first()).toHaveText('8/10', { timeout: 5000 });
+      await expect(mPage.getByTestId('mobile-turn-status')).toContainText('Player 1');
+
+      // 5. Invalid wall touch drop (off-board) -> zero deduction, turn unchanged
+      await dispatchTouchDrag(
+        cdp,
+        mPage,
+        hBtnBox!.x + hBtnBox!.width / 2,
+        hBtnBox!.y + hBtnBox!.height / 2,
+        12,
+        12
+      );
+      await expect(mPage.getByTestId('walls-remaining-0').first()).toHaveText('8/10');
+      await expect(mPage.getByTestId('mobile-turn-status')).toContainText('Player 1');
+
+      // 6. Invalid pawn touch drag (from row 8 col 4 to illegal row 5 col 4) -> rejected
+      const p1Start = toClient(26 + 4 * 64 + 26, 26 + 8 * 64 + 26);
+      const p1Illegal = toClient(26 + 4 * 64 + 26, 26 + 5 * 64 + 26);
+      await dispatchTouchDrag(cdp, mPage, p1Start.x, p1Start.y, p1Illegal.x, p1Illegal.y);
+      await expect(mPage.getByTestId('mobile-turn-status')).toContainText('Player 1');
+
+      // 7. Valid pawn touch drag (from row 8 col 4 to legal row 7 col 4) -> advances turn to Player 2
+      const p1Legal = toClient(26 + 4 * 64 + 26, 26 + 7 * 64 + 26);
+      await dispatchTouchDrag(cdp, mPage, p1Start.x, p1Start.y, p1Legal.x, p1Legal.y);
+      await expect(mPage.getByTestId('mobile-turn-status')).toContainText('Player 2', { timeout: 5000 });
+
+      // Confirm genuine touch pointer events were dispatched
+      const touchPtrCount = await mPage.evaluate(
+        () =>
+          (window as unknown as { __touchPtrs: string[] }).__touchPtrs.filter((t) => t === 'touch')
+            .length
+      );
+      expect(touchPtrCount).toBeGreaterThanOrEqual(8);
+    } finally {
+      await mBrowser.close();
+    }
+
+    // Part B: Rotated-board (Player 2 online, 180-degree rotated view) genuine touch pawn drag & wall drag
+    const desktopBrowser = await chromium.launch(LAUNCH_OPTS);
+    const mobileBrowser = await chromium.launch(LAUNCH_OPTS);
+    try {
+      const p1Ctx = await desktopBrowser.newContext({ viewport: { width: 1280, height: 800 } });
+      const p2Ctx = await mobileBrowser.newContext({
+        viewport: { width: 390, height: 844 },
+        hasTouch: true,
+        isMobile: true,
+        deviceScaleFactor: 3,
+      });
+      const p1Page = await p1Ctx.newPage();
+      const p2Page = await p2Ctx.newPage();
+      const p2Cdp = await p2Ctx.newCDPSession(p2Page);
+
+      await p1Page.goto(APP_URL);
+      await p1Page.getByTestId('create-friend-room-btn').click();
+      const codeEl = p1Page.getByTestId('room-code-display');
+      await expect(codeEl).toBeVisible({ timeout: 8000 });
+      const roomCode = (await codeEl.textContent())?.trim() ?? '';
+
+      await p2Page.goto(APP_URL);
+      await p2Page.getByTestId('join-room-code-input').fill(roomCode);
+      await p2Page.getByTestId('join-room-submit-btn').tap();
+      await expect(p2Page.getByTestId('room-ready-btn')).toBeVisible({ timeout: 8000 });
+      await p2Page.getByTestId('room-ready-btn').tap();
+
+      await expect(p1Page.getByLabel('PathClash Game Board')).toBeVisible({ timeout: 10000 });
+      await expect(p2Page.getByLabel('PathClash Game Board')).toBeVisible({ timeout: 10000 });
+
+      // P1 makes opening move -> v2
+      await p1Page.getByLabel('PathClash Game Board').locator('circle[r="6.5"]').first().click({
+        force: true,
+      });
+      await expect(p2Page.getByTestId('online-sync-badge')).toContainText('v2', { timeout: 8000 });
+
+      const p2Svg = p2Page.getByTestId('game-board').locator('svg');
+      const p2Box = await p2Svg.boundingBox();
+      expect(p2Box).toBeTruthy();
+      const viewSize = 616;
+      const toP2Client = (sx: number, sy: number) => ({
+        x: p2Box!.x + (sx / viewSize) * p2Box!.width,
+        y: p2Box!.y + (sy / viewSize) * p2Box!.height,
+      });
+
+      // On rotated board, P2's own pawn is visually at bottom center (displayRow=8, displayCol=4) -> drag up to (7,4)
+      const p2PawnStart = toP2Client(26 + 4 * 64 + 26, 26 + 8 * 64 + 26);
+      const p2PawnTarget = toP2Client(26 + 4 * 64 + 26, 26 + 7 * 64 + 26);
+      await dispatchTouchDrag(p2Cdp, p2Page, p2PawnStart.x, p2PawnStart.y, p2PawnTarget.x, p2PawnTarget.y);
+      await expect(p2Page.getByTestId('online-sync-badge')).toContainText('v3', { timeout: 8000 });
+      await expect(p1Page.getByTestId('online-sync-badge')).toContainText('v3', { timeout: 8000 });
+
+      // P1 makes second move -> v4
+      await p1Page.getByLabel('PathClash Game Board').locator('circle[r="6.5"]').first().click({
+        force: true,
+      });
+      await expect(p2Page.getByTestId('online-sync-badge')).toContainText('v4', { timeout: 8000 });
+
+      // P2 drags a Horizontal wall on the rotated board -> commits immediately to v5 & deducts wall once
+      const p2HBtnBox = await p2Page.getByTestId('wall-control-h').boundingBox();
+      const p2HGap = toP2Client(26 + 3 * 64 + 26, 26 + 3 * 64 + 52 + 6);
+      await dispatchTouchDrag(
+        p2Cdp,
+        p2Page,
+        p2HBtnBox!.x + p2HBtnBox!.width / 2,
+        p2HBtnBox!.y + p2HBtnBox!.height / 2,
+        p2HGap.x,
+        p2HGap.y + 40
+      );
+      await expect(p2Page.getByTestId('wall-confirm-bar')).toHaveCount(0);
+      await expect(p2Page.getByTestId('online-sync-badge')).toContainText('v5', { timeout: 8000 });
+      await expect(p1Page.getByTestId('online-sync-badge')).toContainText('v5', { timeout: 8000 });
+      await expect(p2Page.getByTestId('walls-remaining-1').first()).toHaveText('9/10', { timeout: 5000 });
+    } finally {
+      await desktopBrowser.close();
+      await mobileBrowser.close();
     }
   });
 });
