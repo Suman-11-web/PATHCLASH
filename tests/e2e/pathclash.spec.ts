@@ -217,8 +217,23 @@ test.describe('PathClash Phase 1, 2 & 3 E2E Suite', () => {
         expect(overflow).toBe(false);
         if (testId === 'mobile-nav-you') {
           await expect(mPage.getByTestId('mobile-you-sheet')).toBeVisible();
-          await mPage.getByRole('button', { name: 'Close You hub' }).click();
+          // Open Board Studio from You sheet & verify zero clipped/off-screen cards
+          await mPage.getByTestId('mobile-you-sheet').getByText('Board Studio').click();
+          await expect(mPage.getByRole('heading', { name: /Board Studio/i })).toBeVisible();
           await mPage.waitForTimeout(250);
+          const studioClipped = await mPage.evaluate(() => {
+            const vw = window.innerWidth;
+            const els = Array.from(document.querySelectorAll('main section, main section button'));
+            return els.some((el) => el.getBoundingClientRect().right > vw + 1);
+          });
+          expect(studioClipped).toBe(false);
+          // Switch to Strategy Sandbox tab & verify zero overflow
+          await mPage.getByTestId('sandbox-tab-btn').click();
+          await expect(mPage.getByTestId('strategy-sandbox')).toBeVisible();
+          const sandboxOverflow = await mPage.evaluate(
+            () => document.documentElement.scrollWidth > window.innerWidth
+          );
+          expect(sandboxOverflow).toBe(false);
         }
       }
     } finally {
@@ -1118,15 +1133,21 @@ test.describe('PathClash Phase 1, 2 & 3 E2E Suite', () => {
       await page.getByTestId('report-copy-email-btn').click();
       await expect(page.getByTestId('report-copy-email-btn')).toContainText('Copied!');
 
-      // 5. Light & Dark Mode text visibility check
-      await page.getByTitle('Switch to Light Mode').click();
+      // 5. Default Light Mode + Dark Mode toggle text visibility check
       await expect(page.locator('html')).toHaveClass(/light/);
       const lightBodyColor = await page.evaluate(() => getComputedStyle(document.body).color);
-      // #0B1220 -> rgb(11, 18, 32) — dark readable ink in Light mode
+      // #0B1220 -> rgb(11, 18, 32) — dark readable ink in default Light mode
       expect(lightBodyColor).toBe('rgb(11, 18, 32)');
 
       await page.getByTitle('Switch to Dark Mode').click();
       await expect(page.locator('html')).not.toHaveClass(/light/);
+      await expect(page.locator('html')).toHaveClass(/dark/);
+      const darkBodyColor = await page.evaluate(() => getComputedStyle(document.body).color);
+      expect(darkBodyColor).toBe('rgb(241, 245, 249)');
+
+      // Switch back to Light Mode to verify bidirectional toggle
+      await page.getByTitle('Switch to Light Mode').click();
+      await expect(page.locator('html')).toHaveClass(/light/);
 
       // 6. Redesigned Auth: Chooser (no 3-tab bar) -> Create Account -> Account Menu -> Sign Out -> Log In
       await page.getByTestId('sidebar-identity-btn').click();

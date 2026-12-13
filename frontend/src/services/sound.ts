@@ -1,5 +1,3 @@
-import { Howler } from 'howler';
-
 type SoundKind = 'pawn' | 'wall' | 'invalid' | 'win' | 'defeat' | 'draw' | 'undo' | 'click';
 export type SoundPackId = 'tactical' | 'wood' | 'synth' | 'minimal';
 
@@ -10,7 +8,6 @@ class SoundManager {
 
   setEnabled(enabled: boolean): void {
     this.enabled = enabled;
-    Howler.mute(!enabled);
   }
 
   setPack(pack: SoundPackId): void {

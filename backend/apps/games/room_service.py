@@ -38,9 +38,12 @@ def _start_countdown_sec() -> int:
 
 
 def get_active_members(room: GameRoom) -> list[RoomParticipant]:
+    cached = getattr(room, "_active_members_cache", None)
+    if cached is not None:
+        return list(cached)
     return list(
         RoomParticipant.objects.filter(room=room, status__in=ACTIVE_MEMBER_STATUSES)
-        .select_related("user")
+        .select_related("user__profile")
         .order_by("seat", "joined_at")
     )
 

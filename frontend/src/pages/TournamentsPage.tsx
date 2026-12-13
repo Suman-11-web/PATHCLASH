@@ -192,7 +192,7 @@ export const TournamentsPage: React.FC<TournamentsPageProps> = ({
 
   if (selected) {
     return (
-      <div className="mx-auto max-w-6xl space-y-6 pb-8">
+      <div className="mx-auto w-full max-w-6xl space-y-6 overflow-x-clip px-3.5 py-5 pb-floating-nav sm:px-6 lg:pb-10">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <button
             onClick={() => setSelected(null)}
@@ -294,9 +294,9 @@ export const TournamentsPage: React.FC<TournamentsPageProps> = ({
           </div>
         )}
 
-        <div className="grid gap-6 lg:grid-cols-[1.25fr_0.75fr]">
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,0.75fr)]">
           {/* Bracket / Rounds */}
-          <div className="rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-5 space-y-4">
+          <div className="min-w-0 space-y-4 rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-4 sm:p-5">
             <h2 className="text-sm font-bold uppercase tracking-wider text-[var(--pc-muted)]">
               {selected.format === 'single_elimination' ? 'Elimination Bracket' : 'Round-Robin Pairings'}
             </h2>
@@ -373,7 +373,7 @@ export const TournamentsPage: React.FC<TournamentsPageProps> = ({
           </div>
 
           {/* Standings */}
-          <div className="rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-5 space-y-3">
+          <div className="min-w-0 space-y-3 rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-4 sm:p-5">
             <h2 className="text-sm font-bold uppercase tracking-wider text-[var(--pc-muted)]">
               Standings ({selected.participants.length})
             </h2>
@@ -406,7 +406,7 @@ export const TournamentsPage: React.FC<TournamentsPageProps> = ({
   }
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6 pb-8">
+    <div className="mx-auto w-full max-w-6xl space-y-6 overflow-x-clip px-3.5 py-5 pb-floating-nav sm:px-6 lg:pb-10">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl font-extrabold tracking-tight text-[var(--pc-text)] flex items-center gap-2.5">

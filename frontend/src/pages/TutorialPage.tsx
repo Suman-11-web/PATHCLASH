@@ -154,7 +154,7 @@ export const TutorialPage: React.FC<TutorialPageProps> = ({ onBack, onStartCompu
   };
 
   return (
-    <div className="mx-auto max-w-5xl px-4 py-6">
+    <div className="mx-auto w-full max-w-5xl overflow-x-clip px-4 py-6 pb-floating-nav lg:pb-10">
       <div className="mb-5 flex items-center justify-between">
         <button
           type="button"
@@ -169,8 +169,8 @@ export const TutorialPage: React.FC<TutorialPageProps> = ({ onBack, onStartCompu
         </span>
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-[1fr_340px] lg:items-start">
-        <div className="flex flex-col items-center gap-3">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start">
+        <div className="flex min-w-0 flex-col items-center gap-3">
           <GameBoard
             game={game}
             inputMode={inputMode}

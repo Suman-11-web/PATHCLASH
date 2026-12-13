@@ -1,8 +1,9 @@
 /* PathClash Service Worker — Safe Cache Versioning & Offline App Shell */
-const CACHE_VERSION = 'pathclash-v4.0.0';
+const CACHE_VERSION = 'pathclash-v5.0.0';
 const SHELL_CACHE = `${CACHE_VERSION}-shell`;
 const ASSET_CACHE = `${CACHE_VERSION}-assets`;
 const PUZZLE_CACHE = `${CACHE_VERSION}-puzzles`;
+const MAX_ASSET_CACHE_ENTRIES = 60;
 
 const SHELL_URLS = [
   '/',
@@ -12,6 +13,19 @@ const SHELL_URLS = [
   '/icons/icon-192.png',
   '/icons/icon-512.png',
 ];
+
+async function trimCache(cacheName, maxEntries) {
+  try {
+    const cache = await caches.open(cacheName);
+    const keys = await cache.keys();
+    if (keys.length > maxEntries) {
+      const excess = keys.slice(0, keys.length - maxEntries);
+      await Promise.all(excess.map((key) => cache.delete(key)));
+    }
+  } catch {
+    // Ignore quota or storage errors during background pruning
+  }
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -50,7 +64,9 @@ self.addEventListener('fetch', (event) => {
     url.pathname.startsWith('/api/games/') ||
     url.pathname.startsWith('/api/matchmaking/') ||
     url.pathname.startsWith('/api/tournaments/') ||
-    url.pathname.startsWith('/api/admin/')
+    url.pathname.startsWith('/api/admin/') ||
+    url.pathname === '/sitemap.xml' ||
+    url.pathname === '/robots.txt'
   ) {
     return;
   }
@@ -90,14 +106,16 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Static JS/CSS/fonts/images: stale-while-revalidate
+  // Static JS/CSS/fonts/images: stale-while-revalidate with bounded cache size
   event.respondWith(
     caches.match(request).then((cached) => {
       const networkFetch = fetch(request)
         .then((response) => {
           if (response && response.ok && response.type === 'basic') {
             const clone = response.clone();
-            caches.open(ASSET_CACHE).then((cache) => cache.put(request, clone));
+            caches.open(ASSET_CACHE).then((cache) =>
+              cache.put(request, clone).then(() => trimCache(ASSET_CACHE, MAX_ASSET_CACHE_ENTRIES))
+            );
           }
           return response;
         })

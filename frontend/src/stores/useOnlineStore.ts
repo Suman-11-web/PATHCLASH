@@ -81,6 +81,17 @@ interface OnlineStoreState {
   clearError: () => void;
 }
 
+// Module-level in-flight deduplication locks & backoff trackers to prevent polling pileups
+let inFlightLobby = false;
+let inFlightQueue = false;
+let inFlightRoom = false;
+let inFlightHeartbeat = false;
+let inFlightMatch = false;
+let queueErrorBackoffUntil = 0;
+let queueConsecutiveErrors = 0;
+let matchErrorBackoffUntil = 0;
+let matchConsecutiveErrors = 0;
+
 export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
   backendOnline: true,
   lobby: null,
@@ -100,12 +111,16 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
   errorNonce: 0,
 
   fetchLobby: async () => {
+    if (inFlightLobby) return;
+    inFlightLobby = true;
     const token = useAuthStore.getState().token;
     try {
       const lobby = await api.lobbyStats(token);
       set({ lobby, backendOnline: true });
     } catch {
       set({ backendOnline: false });
+    } finally {
+      inFlightLobby = false;
     }
   },
 
@@ -201,11 +216,17 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
   },
 
   pollQueue: async () => {
+    if (inFlightQueue) return null;
+    const now = Date.now();
+    if (now < queueErrorBackoffUntil) return null;
     const { ticket } = get();
     const token = useAuthStore.getState().token;
     if (!ticket || ticket.status !== 'searching' || !token) return null;
+    inFlightQueue = true;
     try {
       const res = await api.pollQueue(ticket.id, token);
+      queueConsecutiveErrors = 0;
+      queueErrorBackoffUntil = 0;
       if (res.ticket.status === 'matched' && res.ticket.match) {
         debugLog('matchmaking', 'pollQueue_matched', {
           ticketId: ticket.id,
@@ -235,11 +256,15 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
       set({ ticket: res.ticket });
       return null;
     } catch (err) {
+      queueConsecutiveErrors = Math.min(queueConsecutiveErrors + 1, 4);
+      queueErrorBackoffUntil = Date.now() + 1000 * Math.pow(2, queueConsecutiveErrors - 1);
       debugLog('matchmaking', 'pollQueue_error', {
         ticketId: ticket.id,
         error: err instanceof Error ? err.message : String(err),
       });
       return null;
+    } finally {
+      inFlightQueue = false;
     }
   },
 
@@ -302,8 +327,10 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
   },
 
   pollRoom: async () => {
+    if (inFlightRoom) return null;
     const { room } = get();
     if (!room) return null;
+    inFlightRoom = true;
     const token = useAuthStore.getState().token;
     try {
       const res = await api.getRoom(room.code, token);
@@ -319,13 +346,17 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
       return null;
     } catch {
       return null;
+    } finally {
+      inFlightRoom = false;
     }
   },
 
   heartbeatRoom: async () => {
+    if (inFlightHeartbeat) return null;
     const { room } = get();
     const token = useAuthStore.getState().token;
     if (!room || !token) return null;
+    inFlightHeartbeat = true;
     try {
       const res = await api.heartbeatRoom(room.code, token);
       set({ room: res.room, backendOnline: true });
@@ -349,6 +380,8 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
       return null;
     } catch {
       return null;
+    } finally {
+      inFlightHeartbeat = false;
     }
   },
 
@@ -494,13 +527,18 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
   },
 
   pollMatch: async () => {
+    if (inFlightMatch) return;
+    if (Date.now() < matchErrorBackoffUntil) return;
     const { match, submitting } = get();
     if (!match || submitting) return;
+    inFlightMatch = true;
     const requestedMatchId = match.id;
     const requestedVersion = match.state_version;
     const token = useAuthStore.getState().token;
     try {
       const res = await api.getMatchState(requestedMatchId, requestedVersion, token);
+      matchConsecutiveErrors = 0;
+      matchErrorBackoffUntil = 0;
       const current = get().match;
       // Guard against stale/out-of-order responses
       if (!current || current.id !== requestedMatchId) return;
@@ -545,7 +583,11 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
         void useAuthStore.getState().refreshProfile();
       }
     } catch {
+      matchConsecutiveErrors = Math.min(matchConsecutiveErrors + 1, 4);
+      matchErrorBackoffUntil = Date.now() + 1000 * Math.pow(2, matchConsecutiveErrors - 1);
       set({ backendOnline: false, reconnecting: true });
+    } finally {
+      inFlightMatch = false;
     }
   },
 

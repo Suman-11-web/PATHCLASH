@@ -138,21 +138,21 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   };
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6 px-4 py-5 pb-10 sm:px-6">
+    <div className="mx-auto w-full max-w-6xl space-y-6 overflow-x-clip px-3.5 py-5 pb-floating-nav sm:px-6 lg:pb-10">
       <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-extrabold tracking-tight text-[var(--pc-text)] flex items-center gap-2.5">
-            <Palette className="h-6 w-6 text-[#8B5CF6]" />
-            Board Studio &amp; Strategy Sandbox
+        <div className="min-w-0 flex-1">
+          <h1 className="flex items-center gap-2.5 text-xl font-extrabold tracking-tight text-[var(--pc-text)] sm:text-2xl">
+            <Palette className="h-6 w-6 shrink-0 text-[#8B5CF6]" />
+            <span>Board Studio &amp; Strategy Sandbox</span>
           </h1>
           <p className="mt-1 text-sm text-[var(--pc-text-muted)]">
             Customize themes, pawns, walls, and audio — or build custom 2P/4P tactical boards in the Strategy Sandbox.
           </p>
-          <div className="mt-3 inline-flex rounded-lg border border-[var(--pc-border)] bg-[var(--pc-surface)] p-1">
+          <div className="mt-3 grid w-full grid-cols-2 rounded-lg border border-[var(--pc-border)] bg-[var(--pc-surface)] p-1 sm:inline-flex sm:w-auto">
             <button
               type="button"
               onClick={() => setActiveTab('studio')}
-              className={`rounded-md px-3.5 py-1.5 text-xs font-bold transition ${
+              className={`rounded-md px-2.5 py-1.5 text-xs font-bold transition sm:px-3.5 ${
                 activeTab === 'studio'
                   ? 'bg-[#8B5CF6] text-white'
                   : 'text-[var(--pc-text-muted)] hover:text-[var(--pc-text)]'
@@ -164,7 +164,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               type="button"
               data-testid="sandbox-tab-btn"
               onClick={() => setActiveTab('sandbox')}
-              className={`rounded-md px-3.5 py-1.5 text-xs font-bold transition ${
+              className={`rounded-md px-2.5 py-1.5 text-xs font-bold transition sm:px-3.5 ${
                 activeTab === 'sandbox'
                   ? 'bg-[#22D3EE] text-slate-950'
                   : 'text-[var(--pc-text-muted)] hover:text-[var(--pc-text)]'
@@ -201,22 +201,23 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       {activeTab === 'sandbox' ? (
         <StrategySandbox onLaunchMatch={() => onLaunchCustomMatch?.()} />
       ) : (
-      <div className="grid gap-6 lg:grid-cols-[1.1fr_0.9fr]">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
         {/* Left: Controls */}
-        <div className="space-y-5">
+        <div className="min-w-0 space-y-5">
           {/* 7 Original Themes */}
-          <section className="rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-5">
-            <h2 className="text-sm font-bold uppercase tracking-wider text-[var(--pc-muted)] mb-3">
+          <section className="min-w-0 overflow-hidden rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-4 sm:p-5">
+            <h2 className="mb-3 text-sm font-bold uppercase tracking-wider text-[var(--pc-muted)]">
               Board Theme (7 Originals)
             </h2>
-            <div className="grid gap-2.5 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               {BOARD_THEME_LIST.map((theme) => {
                 const active = draft.boardTheme === theme.id;
                 return (
                   <button
                     key={theme.id}
+                    type="button"
                     onClick={() => setDraft((d) => ({ ...d, boardTheme: theme.id as BoardThemeId }))}
-                    className={`flex items-center gap-3 rounded-xl border p-3 text-left transition ${
+                    className={`flex w-full min-w-0 items-center gap-3 overflow-hidden rounded-xl border p-3 text-left transition ${
                       active
                         ? 'border-[#8B5CF6] bg-[#8B5CF6]/10'
                         : 'border-[var(--pc-border)] bg-[var(--pc-surface-elevated)] hover:border-[#8B5CF6]/40'
@@ -230,10 +231,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       <span className="h-3 w-3 rounded-full" style={{ backgroundColor: theme.p2Color }} />
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div className="text-xs font-bold text-[var(--pc-text)] truncate">{theme.name}</div>
-                      <div className="text-[11px] text-[var(--pc-muted)] truncate">{theme.description}</div>
+                      <div className="truncate text-xs font-bold text-[var(--pc-text)]">{theme.name}</div>
+                      <div className="line-clamp-2 text-[11px] leading-snug text-[var(--pc-muted)]">{theme.description}</div>
                     </div>
-                    {active && <Check className="h-4 w-4 text-[#8B5CF6] shrink-0" />}
+                    {active && <Check className="h-4 w-4 shrink-0 text-[#8B5CF6]" />}
                   </button>
                 );
               })}
@@ -436,24 +437,26 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         </div>
 
         {/* Right: Sticky Live Board Preview & PWA Install Card */}
-        <div className="space-y-5">
-          <div className="sticky top-6 space-y-5">
-            <div className="rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-5">
-              <div className="flex items-center justify-between mb-3">
-                <div>
+        <div className="min-w-0 space-y-5">
+          <div className="space-y-5 lg:sticky lg:top-6">
+            <div className="min-w-0 overflow-hidden rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-4 sm:p-5">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <div className="min-w-0">
                   <h2 className="text-sm font-bold text-[var(--pc-text)]">Live Board Preview</h2>
                   <p className="text-[11px] text-[var(--pc-muted)]">
                     Inspect changes before clicking Apply
                   </p>
                 </div>
-                <div className="flex rounded-lg border border-[var(--pc-border)] bg-[var(--pc-surface-elevated)] p-0.5 text-[11px] font-semibold">
+                <div className="flex shrink-0 rounded-lg border border-[var(--pc-border)] bg-[var(--pc-surface-elevated)] p-0.5 text-[11px] font-semibold">
                   <button
+                    type="button"
                     onClick={() => setPreview4P(false)}
                     className={`rounded-md px-2.5 py-1 ${!preview4P ? 'bg-[#8B5CF6] text-white' : 'text-[var(--pc-muted)]'}`}
                   >
                     2P
                   </button>
                   <button
+                    type="button"
                     onClick={() => setPreview4P(true)}
                     className={`rounded-md px-2.5 py-1 ${preview4P ? 'bg-[#8B5CF6] text-white' : 'text-[var(--pc-muted)]'}`}
                   >
@@ -462,7 +465,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 </div>
               </div>
 
-              <div className="mx-auto max-w-[380px]">
+              <div className="mx-auto w-full max-w-[380px]">
                 <GameBoard
                   game={previewGame}
                   inputMode="pawn"

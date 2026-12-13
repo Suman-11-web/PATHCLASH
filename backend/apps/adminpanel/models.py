@@ -39,6 +39,12 @@ class SystemConfig(models.Model):
         related_name="config_updates",
     )
 
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        from apps.adminpanel.middleware import invalidate_system_config_cache
+
+        invalidate_system_config_cache()
+
     @classmethod
     def get_solo(cls) -> "SystemConfig":
         obj, _ = cls.objects.get_or_create(

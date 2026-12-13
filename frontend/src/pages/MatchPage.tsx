@@ -42,40 +42,36 @@ export const MatchPage: React.FC<MatchPageProps> = ({
   onOpenSettings,
   onOpenLocalReplay,
 }) => {
-  const {
-    setup,
-    game,
-    inputMode,
-    pendingWall,
-    clocksMs,
-    isAIThinking,
-    aiMeta,
-    startedAtMs,
-    finishedAtMs,
-    errorToast,
-    errorNonce,
-    setInputMode,
-    setPendingWall,
-    submitMove,
-    undo,
-    resign,
-    draw,
-    rematch,
-    tickClock,
-    clearError,
-  } = useGameStore();
+  const setup = useGameStore((s) => s.setup);
+  const game = useGameStore((s) => s.game);
+  const inputMode = useGameStore((s) => s.inputMode);
+  const pendingWall = useGameStore((s) => s.pendingWall);
+  const clocksMs = useGameStore((s) => s.clocksMs);
+  const isAIThinking = useGameStore((s) => s.isAIThinking);
+  const aiMeta = useGameStore((s) => s.aiMeta);
+  const startedAtMs = useGameStore((s) => s.startedAtMs);
+  const finishedAtMs = useGameStore((s) => s.finishedAtMs);
+  const errorToast = useGameStore((s) => s.errorToast);
+  const errorNonce = useGameStore((s) => s.errorNonce);
+  const setInputMode = useGameStore((s) => s.setInputMode);
+  const setPendingWall = useGameStore((s) => s.setPendingWall);
+  const submitMove = useGameStore((s) => s.submitMove);
+  const undo = useGameStore((s) => s.undo);
+  const resign = useGameStore((s) => s.resign);
+  const draw = useGameStore((s) => s.draw);
+  const rematch = useGameStore((s) => s.rematch);
+  const tickClock = useGameStore((s) => s.tickClock);
+  const clearError = useGameStore((s) => s.clearError);
 
-  const {
-    boardTheme,
-    pawnColorPreset,
-    soundEnabled,
-    setSoundEnabled,
-    autoRotateLocal,
-    showShortestPath,
-    setShowShortestPath,
-    reducedMotion,
-    animationIntensity,
-  } = useSettingsStore();
+  const boardTheme = useSettingsStore((s) => s.boardTheme);
+  const pawnColorPreset = useSettingsStore((s) => s.pawnColorPreset);
+  const soundEnabled = useSettingsStore((s) => s.soundEnabled);
+  const setSoundEnabled = useSettingsStore((s) => s.setSoundEnabled);
+  const autoRotateLocal = useSettingsStore((s) => s.autoRotateLocal);
+  const showShortestPath = useSettingsStore((s) => s.showShortestPath);
+  const setShowShortestPath = useSettingsStore((s) => s.setShowShortestPath);
+  const reducedMotion = useSettingsStore((s) => s.reducedMotion);
+  const animationIntensity = useSettingsStore((s) => s.animationIntensity);
 
   const [focusMode, setFocusMode] = useState(false);
   const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);

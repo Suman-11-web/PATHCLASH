@@ -81,6 +81,11 @@ def serialize_profile(profile: PlayerProfile, *, include_private: bool = False) 
 
 
 def get_or_create_profile(user) -> PlayerProfile:
+    # Fast path: reuse select_related("profile") cache when already fetched
+    if hasattr(user, "_state") and "profile" in user._state.fields_cache:
+        cached = user._state.fields_cache["profile"]
+        if cached is not None:
+            return cached
     profile, _ = PlayerProfile.objects.get_or_create(
         user=user,
         defaults={
@@ -90,6 +95,8 @@ def get_or_create_profile(user) -> PlayerProfile:
             "avatar_color": AVATAR_COLORS[user.id % len(AVATAR_COLORS)],
         },
     )
+    if hasattr(user, "_state"):
+        user._state.fields_cache["profile"] = profile
     return profile
 
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Prefetch, Q
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
@@ -21,6 +21,8 @@ from .models import (
     RoomParticipant,
 )
 from .room_service import (
+    _disconnect_sec,
+    _reconnect_grace_sec,
     get_active_members,
     heartbeat_room_atomic,
     join_room_atomic,
@@ -65,7 +67,7 @@ ROOM_STATE_MAP = {
 def serialize_room(room: GameRoom, request_user=None) -> dict:
     active_members = get_active_members(room)
     active_match_id = str(room.started_match_id) if room.started_match_id else None
-    if not active_match_id:
+    if not active_match_id and room.status not in ("waiting", "ready"):
         latest_match = room.matches.order_by("-created_at").first()
         if latest_match:
             active_match_id = str(latest_match.id)
@@ -142,7 +144,13 @@ class ActiveSessionView(APIView):
                 | Q(player4=request.user),
                 status="playing",
             )
-            .select_related("player1", "player2", "player3", "player4", "room")
+            .select_related(
+                "player1__profile",
+                "player2__profile",
+                "player3__profile",
+                "player4__profile",
+                "room",
+            )
             .order_by("-updated_at")
             .first()
         )
@@ -153,7 +161,7 @@ class ActiveSessionView(APIView):
                 status__in=ACTIVE_MEMBER_STATUSES,
                 room__status__in=ACTIVE_ROOM_STATUSES,
             )
-            .select_related("room__host")
+            .select_related("room__host__profile")
             .order_by("-room__updated_at")
             .first()
         )
@@ -210,20 +218,36 @@ class LobbyStatsView(APIView):
         except ValueError:
             limit, offset = 15, 0
 
+        active_members_prefetch = Prefetch(
+            "participants",
+            queryset=RoomParticipant.objects.filter(status__in=ACTIVE_MEMBER_STATUSES)
+            .select_related("user__profile")
+            .order_by("seat", "joined_at"),
+            to_attr="_active_members_cache",
+        )
         rooms_qs = (
             GameRoom.objects.filter(status__in=["waiting", "ready"], is_public=True)
-            .select_related("host")
+            .select_related("host__profile")
+            .prefetch_related(active_members_prefetch)
             .order_by("-created_at")
         )
         matches_qs = (
             GameMatch.objects.filter(status="playing")
-            .select_related("player1", "player2", "player3", "player4", "room")
+            .select_related(
+                "player1__profile",
+                "player2__profile",
+                "player3__profile",
+                "player4__profile",
+                "room",
+            )
             .order_by("-updated_at")
         )
 
+        has_filter = False
         if mode_filter in ("quick", "ranked", "friend", "four_player", "tournament"):
             rooms_qs = rooms_qs.filter(mode=mode_filter)
             matches_qs = matches_qs.filter(mode=mode_filter)
+            has_filter = True
         if q:
             rooms_qs = rooms_qs.filter(
                 Q(code__icontains=q)
@@ -236,25 +260,37 @@ class LobbyStatsView(APIView):
                 | Q(player3__profile__display_name__icontains=q)
                 | Q(player4__profile__display_name__icontains=q)
             )
+            has_filter = True
 
-        open_rooms_total = rooms_qs.count()
-        live_matches_total = matches_qs.count()
         open_rooms = list(rooms_qs[offset : offset + limit])
         live_matches = list(matches_qs[offset : offset + limit])
+        open_rooms_total = (
+            len(open_rooms) if (offset == 0 and len(open_rooms) < limit) else rooms_qs.count()
+        )
+        live_matches_total = (
+            len(live_matches) if (offset == 0 and len(live_matches) < limit) else matches_qs.count()
+        )
 
         # Reconcile visible public rooms so stale/empty rooms never linger in the lobby
-        cleaned_rooms = []
-        for r in open_rooms:
-            if len(get_active_members(r)) > 0:
-                cleaned_rooms.append(r)
+        cleaned_rooms = [r for r in open_rooms if len(get_active_members(r)) > 0]
 
         in_game_ids = set()
-        for p1, p2, p3, p4 in GameMatch.objects.filter(status="playing").values_list(
-            "player1_id", "player2_id", "player3_id", "player4_id"
-        ):
-            for uid in (p1, p2, p3, p4):
-                if uid:
+        if not has_filter and offset == 0 and len(live_matches) < limit:
+            active_matches_count = len(live_matches)
+            for m in live_matches:
+                for uid in m.get_player_ids():
                     in_game_ids.add(uid)
+        else:
+            playing_rows = list(
+                GameMatch.objects.filter(status="playing").values_list(
+                    "player1_id", "player2_id", "player3_id", "player4_id"
+                )
+            )
+            active_matches_count = len(playing_rows)
+            for p1, p2, p3, p4 in playing_rows:
+                for uid in (p1, p2, p3, p4):
+                    if uid:
+                        in_game_ids.add(uid)
 
         players_searching = (
             MatchmakingTicket.objects.filter(status="searching")
@@ -262,10 +298,11 @@ class LobbyStatsView(APIView):
             .distinct()
             .count()
         )
-        active_matches_count = GameMatch.objects.filter(status="playing").count()
-        waiting_rooms_count = GameRoom.objects.filter(
-            status__in=["waiting", "ready"], is_public=True
-        ).count()
+        waiting_rooms_count = (
+            open_rooms_total
+            if not has_filter
+            else GameRoom.objects.filter(status__in=["waiting", "ready"], is_public=True).count()
+        )
         spectators_count = get_total_spectator_count()
 
         return Response(
@@ -384,21 +421,61 @@ class RoomDetailView(APIView):
         if request.user.is_authenticated:
             get_or_create_profile(request.user).touch_online()
 
-        def _read():
-            with transaction.atomic():
-                acquire_sqlite_write_lock()
-                try:
-                    room = GameRoom.objects.select_for_update().select_related("host").get(
-                        code=code.upper()
-                    )
-                except GameRoom.DoesNotExist:
-                    return None
-                reconcile_room_lifecycle(room, acting_user_id=acting_uid)
-                return room
-
-        room = run_with_sqlite_retry(_read)
+        # Fast read-only check first to avoid acquiring SQLite write locks on steady-state polls
+        room = (
+            GameRoom.objects.select_related("host__profile", "started_match")
+            .filter(code=code.upper())
+            .first()
+        )
         if room is None:
             return Response({"error": "Room not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        active_members = get_active_members(room)
+        room._active_members_cache = active_members
+
+        needs_reconcile = False
+        if not room.started_match_id and room.status in ACTIVE_ROOM_STATUSES:
+            now = timezone.now()
+            disconnect_cutoff = now - timedelta(seconds=_disconnect_sec())
+            grace_cutoff = now - timedelta(seconds=_reconnect_grace_sec())
+            all_ready = (
+                len(active_members) == room.player_count
+                and all(m.is_ready and m.status == "READY" for m in active_members)
+            )
+            if all_ready or (room.status == "ready" and not all_ready):
+                needs_reconcile = True
+            elif room.start_countdown_until and now >= room.start_countdown_until:
+                needs_reconcile = True
+            else:
+                for m in active_members:
+                    if acting_uid is not None and m.user_id == acting_uid:
+                        target_status = "READY" if m.is_ready else "JOINED"
+                        if m.status != target_status or (now - m.last_heartbeat_at).total_seconds() >= 2.0:
+                            needs_reconcile = True
+                            break
+                    elif m.last_heartbeat_at < grace_cutoff or (
+                        m.last_heartbeat_at < disconnect_cutoff and m.status != "TEMPORARILY_DISCONNECTED"
+                    ):
+                        needs_reconcile = True
+                        break
+
+        if needs_reconcile:
+            def _reconcile():
+                with transaction.atomic():
+                    acquire_sqlite_write_lock()
+                    try:
+                        locked = GameRoom.objects.select_for_update().select_related("host__profile").get(
+                            code=code.upper()
+                        )
+                    except GameRoom.DoesNotExist:
+                        return None
+                    reconcile_room_lifecycle(locked, acting_user_id=acting_uid)
+                    return locked
+
+            room = run_with_sqlite_retry(_reconcile)
+            if room is None:
+                return Response({"error": "Room not found."}, status=status.HTTP_404_NOT_FOUND)
+
         return Response({"room": serialize_room(room, request.user)})
 
 
@@ -477,65 +554,96 @@ class MatchStateView(APIView):
     throttle_scope = "poll"
 
     def get(self, request, match_id):
+        from .services import compute_live_clocks
+
         if request.user.is_authenticated:
             get_or_create_profile(request.user).touch_online()
 
         since_version = request.query_params.get("since_version")
 
-        def _read():
-            with transaction.atomic():
-                try:
-                    match = (
-                        GameMatch.objects.select_for_update()
-                        .select_related("player1", "player2", "player3", "player4", "room")
-                        .get(id=match_id)
-                    )
-                except GameMatch.DoesNotExist:
-                    return None
-
-                finalize_timeout_if_needed(match)
-                if match.status == "finished":
-                    reconcile_rematch_expiry(match)
-
-                is_spectator = (
-                    not request.user.is_authenticated
-                    or match.seat_for_user(request.user.id) is None
-                )
-                if is_spectator and match.status == "playing":
-                    viewer_key = (
-                        f"u:{request.user.id}"
-                        if request.user.is_authenticated
-                        else f"ip:{request.META.get('REMOTE_ADDR', 'anon')}"
-                    )
-                    record_match_spectator(str(match.id), viewer_key)
-
-                checksum = compute_match_checksum(match)
-
-                if since_version is not None:
-                    try:
-                        if int(since_version) == match.state_version:
-                            from .services import compute_live_clocks
-
-                            clocks, _ = compute_live_clocks(match)
-                            return {
-                                "unchanged": True,
-                                "state_version": match.state_version,
-                                "state_checksum": checksum,
-                                "spectator_count": get_match_spectator_count(str(match.id)),
-                                "clocks_ms": clocks,
-                            }
-                    except ValueError:
-                        pass
-
-                serialized = serialize_match_state(match, request.user)
-                serialized["state_checksum"] = checksum
-                serialized["spectator_count"] = get_match_spectator_count(str(match.id))
-                return {"unchanged": False, "match": serialized}
-
-        data = run_with_sqlite_retry(_read)
-        if data is None:
+        # Lock-free fast read path for steady-state polling
+        match = (
+            GameMatch.objects.select_related(
+                "player1__profile",
+                "player2__profile",
+                "player3__profile",
+                "player4__profile",
+                "room",
+            )
+            .filter(id=match_id)
+            .first()
+        )
+        if match is None:
             return Response({"error": "Match not found."}, status=status.HTTP_404_NOT_FOUND)
-        return Response(data)
+
+        clocks, timed_out_idx = compute_live_clocks(match)
+        needs_rematch_check = (
+            match.status == "finished"
+            and match.rematch_requested_by_id is not None
+            and not match.rematch_match_id
+        )
+
+        # Only acquire an atomic write lock when a timeout or rematch expiry actually needs committing
+        if timed_out_idx is not None or needs_rematch_check:
+            def _commit_lifecycle():
+                with transaction.atomic():
+                    try:
+                        locked = (
+                            GameMatch.objects.select_for_update()
+                            .select_related(
+                                "player1__profile",
+                                "player2__profile",
+                                "player3__profile",
+                                "player4__profile",
+                                "room",
+                            )
+                            .get(id=match_id)
+                        )
+                    except GameMatch.DoesNotExist:
+                        return None
+                    finalize_timeout_if_needed(locked)
+                    if locked.status == "finished":
+                        reconcile_rematch_expiry(locked)
+                    return locked
+
+            match = run_with_sqlite_retry(_commit_lifecycle)
+            if match is None:
+                return Response({"error": "Match not found."}, status=status.HTTP_404_NOT_FOUND)
+            clocks, _ = compute_live_clocks(match)
+
+        is_spectator = (
+            not request.user.is_authenticated
+            or match.seat_for_user(request.user.id) is None
+        )
+        if is_spectator and match.status == "playing":
+            viewer_key = (
+                f"u:{request.user.id}"
+                if request.user.is_authenticated
+                else f"ip:{request.META.get('REMOTE_ADDR', 'anon')}"
+            )
+            record_match_spectator(str(match.id), viewer_key)
+
+        checksum = compute_match_checksum(match)
+
+        if since_version is not None:
+            try:
+                if int(since_version) == match.state_version:
+                    return Response(
+                        {
+                            "unchanged": True,
+                            "state_version": match.state_version,
+                            "state_checksum": checksum,
+                            "spectator_count": get_match_spectator_count(str(match.id)),
+                            "clocks_ms": clocks,
+                        }
+                    )
+            except ValueError:
+                pass
+
+        serialized = serialize_match_state(match, request.user)
+        serialized["state_checksum"] = checksum
+        serialized["spectator_count"] = get_match_spectator_count(str(match.id))
+        return Response({"unchanged": False, "match": serialized})
 
 
 class MatchMoveView(APIView):
@@ -836,7 +944,12 @@ class MyMatchHistoryView(APIView):
                 | Q(player3=request.user)
                 | Q(player4=request.user)
             )
-            .select_related("player1", "player2", "player3", "player4")
+            .select_related(
+                "player1__profile",
+                "player2__profile",
+                "player3__profile",
+                "player4__profile",
+            )
             .order_by("-created_at")[:20]
         )
         return Response(
@@ -869,7 +982,12 @@ class MatchReplayView(APIView):
     def get(self, request, match_id):
         try:
             match = (
-                GameMatch.objects.select_related("player1", "player2", "player3", "player4")
+                GameMatch.objects.select_related(
+                    "player1__profile",
+                    "player2__profile",
+                    "player3__profile",
+                    "player4__profile",
+                )
                 .prefetch_related("moves")
                 .get(id=match_id)
             )

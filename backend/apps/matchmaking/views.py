@@ -269,14 +269,23 @@ class QueueStatusView(APIView):
     def get(self, request, ticket_id):
         get_or_create_profile(request.user).touch_online()
         try:
-            ticket = MatchmakingTicket.objects.select_related("matched_match").get(
-                id=ticket_id, user=request.user
-            )
+            ticket = MatchmakingTicket.objects.select_related(
+                "matched_match",
+                "matched_match__room",
+                "matched_match__player1__profile",
+                "matched_match__player2__profile",
+                "matched_match__player3__profile",
+                "matched_match__player4__profile",
+            ).get(id=ticket_id, user=request.user)
         except MatchmakingTicket.DoesNotExist:
             return Response({"error": "Matchmaking ticket not found."}, status=status.HTTP_404_NOT_FOUND)
 
         if ticket.status == "searching":
-            ticket.save(update_fields=["updated_at"])
+            # Throttle heartbeat writes to once every 4s (heartbeat window is 20s)
+            # to eliminate constant SQLite write-lock contention across concurrent queues.
+            now = timezone.now()
+            if ticket.updated_at is None or (now - ticket.updated_at).total_seconds() >= 4.0:
+                ticket.save(update_fields=["updated_at"])
         elif ticket.status == "matched" and ticket.matched_match_id:
             logger.debug(
                 "QueueStatus delivered match=%s to user=%s (ticket=%s)",

@@ -23,7 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import type { WallAnchor } from '../game-engine/boardGeometry';
-import type { WallOrientation } from '../game-engine/types';
+import type { MoveAction, WallOrientation } from '../game-engine/types';
 import { FloatingWallGhost } from '../components/FloatingWallGhost';
 import { GameBoard } from '../components/GameBoard';
 import { MatchResultModal, type MatchResultParticipant } from '../components/MatchResultModal';
@@ -61,37 +61,33 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
   onFindNewOpponent,
   onOpenTournamentBracket,
 }) => {
-  const {
-    match,
-    clocksMs,
-    inputMode,
-    pendingWall,
-    submitting,
-    backendOnline,
-    reconnecting,
-    errorToast,
-    errorNonce,
-    pollMatch,
-    submitOnlineMove,
-    resignOnline,
-    sendDrawDecision,
-    requestRematch,
-    acceptRematch,
-    declineRematch,
-    cancelRematch,
-    leaveMatch,
-    setInputMode,
-    setPendingWall,
-    tickLocalClock,
-    clearError,
-  } = useOnlineStore();
+  const match = useOnlineStore((s) => s.match);
+  const clocksMs = useOnlineStore((s) => s.clocksMs);
+  const inputMode = useOnlineStore((s) => s.inputMode);
+  const pendingWall = useOnlineStore((s) => s.pendingWall);
+  const submitting = useOnlineStore((s) => s.submitting);
+  const backendOnline = useOnlineStore((s) => s.backendOnline);
+  const reconnecting = useOnlineStore((s) => s.reconnecting);
+  const errorToast = useOnlineStore((s) => s.errorToast);
+  const errorNonce = useOnlineStore((s) => s.errorNonce);
+  const pollMatch = useOnlineStore((s) => s.pollMatch);
+  const submitOnlineMove = useOnlineStore((s) => s.submitOnlineMove);
+  const resignOnline = useOnlineStore((s) => s.resignOnline);
+  const sendDrawDecision = useOnlineStore((s) => s.sendDrawDecision);
+  const requestRematch = useOnlineStore((s) => s.requestRematch);
+  const acceptRematch = useOnlineStore((s) => s.acceptRematch);
+  const declineRematch = useOnlineStore((s) => s.declineRematch);
+  const cancelRematch = useOnlineStore((s) => s.cancelRematch);
+  const leaveMatch = useOnlineStore((s) => s.leaveMatch);
+  const setInputMode = useOnlineStore((s) => s.setInputMode);
+  const setPendingWall = useOnlineStore((s) => s.setPendingWall);
+  const tickLocalClock = useOnlineStore((s) => s.tickLocalClock);
+  const clearError = useOnlineStore((s) => s.clearError);
 
-  const {
-    boardTheme,
-    pawnColorPreset,
-    soundEnabled,
-    setSoundEnabled,
-  } = useSettingsStore();
+  const boardTheme = useSettingsStore((s) => s.boardTheme);
+  const pawnColorPreset = useSettingsStore((s) => s.pawnColorPreset);
+  const soundEnabled = useSettingsStore((s) => s.soundEnabled);
+  const setSoundEnabled = useSettingsStore((s) => s.setSoundEnabled);
 
   const theme = BOARD_THEMES[boardTheme];
   const seatColors = PAWN_COLOR_PRESETS[pawnColorPreset]?.colors ?? [
@@ -137,6 +133,14 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
     disabled: !canPlaceWallNow,
     onTapOrientation: handleTapWallControl,
   });
+
+  // Stable move callback so React.memo(GameBoard) is not defeated by 150ms clock ticks
+  const handleOnlineMove = useCallback(
+    (action: MoveAction) => {
+      void submitOnlineMove(action);
+    },
+    [submitOnlineMove]
+  );
 
   // Immediate commit on drag release — ZERO confirmation panel
   const handleExternalWallDrop = useCallback(
@@ -669,7 +673,7 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
           game={match.state}
           inputMode={inputMode}
           pendingWall={pendingWall}
-          onMove={(action) => void submitOnlineMove(action)}
+          onMove={handleOnlineMove}
           onSelectPendingWall={setPendingWall}
           onSetInputMode={setInputMode}
           disabled={!isMyTurn || submitting || isTerminal}

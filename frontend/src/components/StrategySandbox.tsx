@@ -223,9 +223,9 @@ export const StrategySandbox: React.FC<StrategySandboxProps> = ({ onLaunchMatch 
   const inputMode = tool === 'wall_H' ? 'wall_H' : tool === 'wall_V' ? 'wall_V' : 'pawn';
 
   return (
-    <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_360px]" data-testid="strategy-sandbox">
+    <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_360px]" data-testid="strategy-sandbox">
       {/* Left: Interactive Sandbox Board */}
-      <div className="space-y-4">
+      <div className="min-w-0 space-y-4">
         <div className="pc-panel flex flex-wrap items-center justify-between gap-2 rounded-xl px-4 py-3">
           <div>
             <div className="flex items-center gap-2">
@@ -287,7 +287,7 @@ export const StrategySandbox: React.FC<StrategySandboxProps> = ({ onLaunchMatch 
       </div>
 
       {/* Right: Sandbox Controls & Analysis */}
-      <div className="space-y-4">
+      <div className="min-w-0 space-y-4">
         <div className="pc-panel space-y-4 rounded-xl p-4">
           <div className="grid grid-cols-2 gap-2">
             <div>
@@ -426,11 +426,11 @@ export const StrategySandbox: React.FC<StrategySandboxProps> = ({ onLaunchMatch 
               </span>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <select
                 value={aiDiff}
                 onChange={(e) => setAiDiff(e.target.value as AIDifficulty)}
-                className="rounded-lg border border-[var(--pc-border)] bg-[var(--pc-bg)] px-2.5 py-1.5 text-xs font-semibold text-[var(--pc-text)]"
+                className="min-w-0 flex-1 rounded-lg border border-[var(--pc-border)] bg-[var(--pc-bg)] px-2.5 py-1.5 text-xs font-semibold text-[var(--pc-text)]"
               >
                 <option value="casual">PathBot Casual</option>
                 <option value="intermediate">PathBot Intermediate</option>

@@ -58,7 +58,7 @@ interface SettingsState extends BoardVisualConfig {
 export const useSettingsStore = create<SettingsState>()(
   persist(
     (set) => ({
-      uiTheme: 'dark',
+      uiTheme: 'light',
       boardTheme: 'midnight',
       pawnShape: 'orb',
       pawnColorPreset: 'theme',
@@ -108,7 +108,7 @@ export const useSettingsStore = create<SettingsState>()(
       },
     }),
     {
-      name: 'pathclash-settings-v1',
+      name: 'pathclash-settings-v2',
       onRehydrateStorage: () => (state) => {
         if (state) {
           soundManager.setEnabled(state.soundEnabled);

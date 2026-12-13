@@ -26,8 +26,13 @@ export const RoomWaitingPage: React.FC<RoomWaitingPageProps> = ({
   onMatchStarted,
   onLeave,
 }) => {
-  const { room, pollRoom, heartbeatRoom, toggleReady, startRoomNow, leaveRoom, errorToast } =
-    useOnlineStore();
+  const room = useOnlineStore((s) => s.room);
+  const pollRoom = useOnlineStore((s) => s.pollRoom);
+  const heartbeatRoom = useOnlineStore((s) => s.heartbeatRoom);
+  const toggleReady = useOnlineStore((s) => s.toggleReady);
+  const startRoomNow = useOnlineStore((s) => s.startRoomNow);
+  const leaveRoom = useOnlineStore((s) => s.leaveRoom);
+  const errorToast = useOnlineStore((s) => s.errorToast);
   const profile = useAuthStore((s) => s.profile);
   const [copied, setCopied] = useState<'code' | 'link' | null>(null);
   const [confirmLeaveOpen, setConfirmLeaveOpen] = useState(false);
@@ -41,14 +46,27 @@ export const RoomWaitingPage: React.FC<RoomWaitingPageProps> = ({
     window.history.replaceState({}, '', url.toString());
   }, [room?.code]);
 
-  // Authoritative heartbeat + room state polling
+  // Authoritative heartbeat + room state polling (visibility-aware)
   useEffect(() => {
     if (!room) return;
-    const id = window.setInterval(async () => {
+    const tick = async () => {
+      if (document.visibilityState !== 'visible') return;
       const matchId = room.viewer_joined ? await heartbeatRoom() : await pollRoom();
       if (matchId) onMatchStarted(matchId);
+    };
+    const id = window.setInterval(() => {
+      void tick();
     }, 1200);
-    return () => window.clearInterval(id);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void tick();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [room?.code, room?.viewer_joined, heartbeatRoom, pollRoom, onMatchStarted]);
 
   if (!room) return null;

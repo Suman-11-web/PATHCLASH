@@ -403,6 +403,8 @@ export class APIError extends Error {
   }
 }
 
+const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
+
 async function request<T>(
   path: string,
   options: {
@@ -410,6 +412,7 @@ async function request<T>(
     body?: unknown;
     token?: string | null;
     signal?: AbortSignal;
+    timeoutMs?: number;
   } = {}
 ): Promise<T> {
   const headers: Record<string, string> = {
@@ -419,12 +422,46 @@ async function request<T>(
     headers.Authorization = `Token ${options.token}`;
   }
 
-  const res = await fetch(`${API_BASE}${path}`, {
-    method: options.method ?? 'GET',
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-    signal: options.signal,
-  });
+  const timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  const controller = new AbortController();
+  let timedOut = false;
+  const timeoutId =
+    timeoutMs > 0
+      ? globalThis.setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, timeoutMs)
+      : null;
+
+  const onExternalAbort = () => controller.abort();
+  if (options.signal) {
+    if (options.signal.aborted) {
+      controller.abort();
+    } else {
+      options.signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      method: options.method ?? 'GET',
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (timedOut) {
+      debugLog('api', 'timeout', { method: options.method ?? 'GET', path, timeoutMs });
+      throw new APIError('Request timed out. Please check your connection and try again.', 408);
+    }
+    throw err;
+  } finally {
+    if (timeoutId !== null) globalThis.clearTimeout(timeoutId);
+    if (options.signal) {
+      options.signal.removeEventListener('abort', onExternalAbort);
+    }
+  }
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {

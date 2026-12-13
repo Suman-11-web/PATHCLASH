@@ -163,22 +163,28 @@ export const App: React.FC = () => {
   const [publicStatus, setPublicStatus] = useState<PublicStatusDTO | null>(null);
   const [serverHealthy, setServerHealthy] = useState<boolean | null>(null);
 
-  const { uiTheme, toggleUITheme, reducedMotion, highContrast } = useSettingsStore();
-  const { profile, refreshProfile } = useAuthStore();
-  const { isOnline, updateAvailable, initPwa, applyUpdate } = usePwaStore();
+  const uiTheme = useSettingsStore((s) => s.uiTheme);
+  const toggleUITheme = useSettingsStore((s) => s.toggleUITheme);
+  const reducedMotion = useSettingsStore((s) => s.reducedMotion);
+  const highContrast = useSettingsStore((s) => s.highContrast);
+  const profile = useAuthStore((s) => s.profile);
+  const refreshProfile = useAuthStore((s) => s.refreshProfile);
+  const isOnline = usePwaStore((s) => s.isOnline);
+  const updateAvailable = usePwaStore((s) => s.updateAvailable);
+  const initPwa = usePwaStore((s) => s.initPwa);
+  const applyUpdate = usePwaStore((s) => s.applyUpdate);
   const startMatch = useGameStore((s) => s.startMatch);
   const gamePly = useGameStore((s) => s.game.ply);
-  const {
-    match: onlineMatch,
-    ticket: queueTicket,
-    loadMatch,
-    joinRoomByCode,
-    startQueue,
-    pollQueue,
-    cancelQueue,
-    createPrivateRoom,
-    checkActiveSession,
-  } = useOnlineStore();
+  const hasOnlineMatch = useOnlineStore((s) => Boolean(s.match));
+  const hasActiveOnlineMatch = useOnlineStore((s) => Boolean(s.match && s.match.status === 'playing'));
+  const queueTicket = useOnlineStore((s) => s.ticket);
+  const loadMatch = useOnlineStore((s) => s.loadMatch);
+  const joinRoomByCode = useOnlineStore((s) => s.joinRoomByCode);
+  const startQueue = useOnlineStore((s) => s.startQueue);
+  const pollQueue = useOnlineStore((s) => s.pollQueue);
+  const cancelQueue = useOnlineStore((s) => s.cancelQueue);
+  const createPrivateRoom = useOnlineStore((s) => s.createPrivateRoom);
+  const checkActiveSession = useOnlineStore((s) => s.checkActiveSession);
 
   const isAdmin = Boolean(profile?.is_staff || profile?.is_superuser);
 
@@ -211,6 +217,10 @@ export const App: React.FC = () => {
     root.classList.toggle('light', uiTheme === 'light');
     root.classList.toggle('reduced-motion', reducedMotion);
     root.classList.toggle('high-contrast', highContrast);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', uiTheme === 'dark' ? '#090D16' : '#F3F6FB');
+    }
   }, [uiTheme, reducedMotion, highContrast]);
 
   useEffect(() => {
@@ -242,12 +252,18 @@ export const App: React.FC = () => {
   // Global matchmaking queue poller so pairing transitions into the live match from ANY view
   useEffect(() => {
     if (!queueTicket || queueTicket.status !== 'searching') return;
-    const id = window.setInterval(() => {
+    const tick = () => {
+      if (document.visibilityState !== 'visible') return;
       void pollQueue().then((matchedId) => {
         if (matchedId) setView('online_match');
       });
-    }, 1000);
-    return () => window.clearInterval(id);
+    };
+    const id = window.setInterval(tick, 1000);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', tick);
+    };
   }, [queueTicket, pollQueue]);
 
   // Determine active public SEO slug (null for private/app-only views -> noindex, nofollow)
@@ -399,8 +415,8 @@ export const App: React.FC = () => {
       items: [
         { id: 'lobby', label: 'Play', testId: 'nav-play', icon: <Home className="h-4 w-4" /> },
         {
-          id: onlineMatch ? 'online_match' : 'match',
-          label: onlineMatch ? 'Active Match' : gamePly > 0 ? 'Active Match' : 'Arena',
+          id: hasOnlineMatch ? 'online_match' : 'match',
+          label: hasOnlineMatch ? 'Active Match' : gamePly > 0 ? 'Active Match' : 'Arena',
           testId: 'nav-arena',
           icon: <Swords className="h-4 w-4" />,
         },
@@ -787,7 +803,7 @@ export const App: React.FC = () => {
         activeView={view}
         hiddenForMatch={isInMatchView}
         profile={profile}
-        hasActiveOnlineMatch={Boolean(onlineMatch && onlineMatch.status === 'playing')}
+        hasActiveOnlineMatch={hasActiveOnlineMatch}
         isAdmin={isAdmin}
         uiTheme={uiTheme}
         reducedMotion={reducedMotion}
