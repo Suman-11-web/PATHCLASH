@@ -132,7 +132,7 @@ export const MobileFloatingNav: React.FC<MobileFloatingNavProps> = ({
 
   return (
     <>
-      {/* Floating Instagram-Inspired Translucent Capsule */}
+      {/* Refined Translucent Floating Capsule */}
       <motion.nav
         aria-label="Mobile navigation"
         data-testid="mobile-floating-nav"
@@ -148,12 +148,12 @@ export const MobileFloatingNav: React.FC<MobileFloatingNavProps> = ({
             : { type: 'spring', stiffness: 420, damping: 32, mass: 0.8 }
         }
         style={{
-          bottom: 'max(12px, env(safe-area-inset-bottom))',
+          bottom: 'max(10px, env(safe-area-inset-bottom))',
           pointerEvents: isNavHidden ? 'none' : 'auto',
         }}
-        className="fixed left-1/2 z-40 w-[min(calc(100vw-24px),412px)] -translate-x-1/2 lg:hidden"
+        className="fixed left-1/2 z-40 w-[min(calc(100vw-24px),400px)] -translate-x-1/2 lg:hidden"
       >
-        <div className="grid grid-cols-5 items-center rounded-full border border-white/12 bg-[var(--pc-surface)]/88 px-2 py-1.5 shadow-[0_14px_38px_rgba(0,0,0,0.55)] backdrop-blur-xl">
+        <div className="grid grid-cols-5 items-center rounded-full border border-[var(--pc-border-strong)] bg-[var(--pc-surface)]/92 px-1.5 py-1.5 shadow-[0_12px_32px_rgba(2,6,23,0.45)] backdrop-blur-xl">
           {/* 1. Play */}
           <button
             type="button"
@@ -162,10 +162,10 @@ export const MobileFloatingNav: React.FC<MobileFloatingNavProps> = ({
               setSheet(null);
               onNavigate('lobby');
             }}
-            className={`flex flex-col items-center justify-center gap-0.5 rounded-full py-1.5 text-[10px] font-semibold transition ${
+            className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-full text-[10px] font-semibold transition ${
               activeView === 'lobby' && sheet === null
-                ? 'text-[#A78BFA]'
-                : 'text-[var(--pc-text-muted)]'
+                ? 'bg-[#8B5CF6]/12 text-[#A78BFA]'
+                : 'text-[var(--pc-text-muted)] hover:text-[var(--pc-text)]'
             }`}
           >
             <Home className="h-[18px] w-[18px]" />
@@ -180,27 +180,27 @@ export const MobileFloatingNav: React.FC<MobileFloatingNavProps> = ({
               setSheet(null);
               onNavigate('leaderboard');
             }}
-            className={`flex flex-col items-center justify-center gap-0.5 rounded-full py-1.5 text-[10px] font-semibold transition ${
+            className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-full text-[10px] font-semibold transition ${
               activeView === 'leaderboard' && sheet === null
-                ? 'text-[#A78BFA]'
-                : 'text-[var(--pc-text-muted)]'
+                ? 'bg-[#8B5CF6]/12 text-[#A78BFA]'
+                : 'text-[var(--pc-text-muted)] hover:text-[var(--pc-text)]'
             }`}
           >
             <Trophy className="h-[18px] w-[18px]" />
             <span>Rankings</span>
           </button>
 
-          {/* 3. Central Violet Arena Trigger */}
+          {/* 3. Restrained Central Violet Arena Trigger */}
           <div className="flex items-center justify-center">
             <motion.button
               type="button"
               data-testid="mobile-nav-arena"
               aria-label="Open Arena quick actions"
-              whileTap={reducedMotion ? undefined : { scale: 0.92 }}
+              whileTap={reducedMotion ? undefined : { scale: 0.94 }}
               onClick={() => setSheet((s) => (s === 'arena' ? null : 'arena'))}
-              className="flex h-11 w-11 items-center justify-center rounded-full bg-gradient-to-tr from-[#7C3AED] to-[#8B5CF6] text-white shadow-[0_6px_20px_rgba(139,92,246,0.55)] ring-2 ring-white/15"
+              className="flex h-11 w-11 items-center justify-center rounded-full bg-[#8B5CF6] text-white shadow-md ring-2 ring-[#8B5CF6]/25 transition hover:bg-[#7C3AED]"
             >
-              <Swords className="h-5 w-5" />
+              <Swords className="h-[19px] w-[19px]" />
             </motion.button>
           </div>
 
@@ -212,10 +212,10 @@ export const MobileFloatingNav: React.FC<MobileFloatingNavProps> = ({
               setSheet(null);
               onNavigate('puzzles');
             }}
-            className={`flex flex-col items-center justify-center gap-0.5 rounded-full py-1.5 text-[10px] font-semibold transition ${
+            className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-full text-[10px] font-semibold transition ${
               activeView === 'puzzles' && sheet === null
-                ? 'text-[#A78BFA]'
-                : 'text-[var(--pc-text-muted)]'
+                ? 'bg-[#8B5CF6]/12 text-[#A78BFA]'
+                : 'text-[var(--pc-text-muted)] hover:text-[var(--pc-text)]'
             }`}
           >
             <Puzzle className="h-[18px] w-[18px]" />
@@ -227,15 +227,15 @@ export const MobileFloatingNav: React.FC<MobileFloatingNavProps> = ({
             type="button"
             data-testid="mobile-nav-you"
             onClick={() => setSheet((s) => (s === 'you' ? null : 'you'))}
-            className={`flex flex-col items-center justify-center gap-0.5 rounded-full py-1.5 text-[10px] font-semibold transition ${
+            className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-full text-[10px] font-semibold transition ${
               sheet === 'you' || ['profile', 'studio', 'settings', 'tournaments', 'tutorial'].includes(activeView)
-                ? 'text-[#A78BFA]'
-                : 'text-[var(--pc-text-muted)]'
+                ? 'bg-[#8B5CF6]/12 text-[#A78BFA]'
+                : 'text-[var(--pc-text-muted)] hover:text-[var(--pc-text)]'
             }`}
           >
             {profile ? (
               <span
-                className="flex h-[18px] w-[18px] items-center justify-center rounded-full text-[9px] font-extrabold text-white ring-1 ring-white/40"
+                className="flex h-[18px] w-[18px] items-center justify-center rounded-full text-[9px] font-extrabold text-white ring-1 ring-white/30"
                 style={{ backgroundColor: profile.avatar_color }}
               >
                 {profile.display_name.slice(0, 1).toUpperCase()}
@@ -283,7 +283,7 @@ export const MobileFloatingNav: React.FC<MobileFloatingNavProps> = ({
               className="pb-safe w-full rounded-t-3xl border-t border-[var(--pc-border-strong)] bg-[var(--pc-surface)] px-4 pt-3 pb-6 shadow-2xl"
             >
               {/* Drag handle pill */}
-              <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-white/20" />
+              <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-[var(--pc-border-strong)]" />
 
               {sheet === 'arena' ? (
                 <div className="space-y-3">
@@ -296,7 +296,7 @@ export const MobileFloatingNav: React.FC<MobileFloatingNavProps> = ({
                       type="button"
                       onClick={() => setSheet(null)}
                       aria-label="Close Arena sheet"
-                      className="rounded-lg p-1.5 text-[var(--pc-text-muted)]"
+                      className="rounded-lg p-1.5 text-[var(--pc-text-muted)] hover:bg-[var(--pc-elevated)] hover:text-[var(--pc-text)]"
                     >
                       <X className="h-4 w-4" />
                     </button>
@@ -309,7 +309,7 @@ export const MobileFloatingNav: React.FC<MobileFloatingNavProps> = ({
                         setSheet(null);
                         onQuickPlay();
                       }}
-                      className="flex flex-col items-start gap-1.5 rounded-2xl border border-[#8B5CF6]/40 bg-[#8B5CF6]/15 p-3.5 text-left"
+                      className="flex flex-col items-start gap-1.5 rounded-2xl border border-[#8B5CF6]/40 bg-[#8B5CF6]/14 p-3.5 text-left transition hover:bg-[#8B5CF6]/20"
                     >
                       <Zap className="h-5 w-5 text-[#A78BFA]" />
                       <div className="text-xs font-extrabold text-[var(--pc-text)]">Quick Play</div>
@@ -322,7 +322,7 @@ export const MobileFloatingNav: React.FC<MobileFloatingNavProps> = ({
                         setSheet(null);
                         onPlayComputer();
                       }}
-                      className="flex flex-col items-start gap-1.5 rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-elevated)] p-3.5 text-left"
+                      className="flex flex-col items-start gap-1.5 rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-elevated)] p-3.5 text-left transition hover:border-[#22D3EE]/50"
                     >
                       <Cpu className="h-5 w-5 text-[#22D3EE]" />
                       <div className="text-xs font-extrabold text-[var(--pc-text)]">vs PathBot</div>
@@ -335,9 +335,9 @@ export const MobileFloatingNav: React.FC<MobileFloatingNavProps> = ({
                         setSheet(null);
                         onCreate4PRoom();
                       }}
-                      className="flex flex-col items-start gap-1.5 rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-elevated)] p-3.5 text-left"
+                      className="flex flex-col items-start gap-1.5 rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-elevated)] p-3.5 text-left transition hover:border-[#FBBF24]/50"
                     >
-                      <Users className="h-5 w-5 text-amber-400" />
+                      <Users className="h-5 w-5 text-[#FBBF24]" />
                       <div className="text-xs font-extrabold text-[var(--pc-text)]">4-Player Arena</div>
                       <div className="text-[10px] text-[var(--pc-text-muted)]">Create 4P room</div>
                     </button>
@@ -348,9 +348,9 @@ export const MobileFloatingNav: React.FC<MobileFloatingNavProps> = ({
                         setSheet(null);
                         onCreateFriendRoom();
                       }}
-                      className="flex flex-col items-start gap-1.5 rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-elevated)] p-3.5 text-left"
+                      className="flex flex-col items-start gap-1.5 rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-elevated)] p-3.5 text-left transition hover:border-[#34D399]/50"
                     >
-                      <UserPlus className="h-5 w-5 text-emerald-400" />
+                      <UserPlus className="h-5 w-5 text-[#34D399]" />
                       <div className="text-xs font-extrabold text-[var(--pc-text)]">Play Friends</div>
                       <div className="text-[10px] text-[var(--pc-text-muted)]">Private invite code</div>
                     </button>
@@ -363,7 +363,7 @@ export const MobileFloatingNav: React.FC<MobileFloatingNavProps> = ({
                         setSheet(null);
                         onNavigate('online_match');
                       }}
-                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 py-2.5 text-xs font-extrabold text-slate-950"
+                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#34D399] py-2.5 text-xs font-extrabold text-slate-950"
                     >
                       <Swords className="h-4 w-4" /> Return to Active Online Match
                     </button>
@@ -392,7 +392,7 @@ export const MobileFloatingNav: React.FC<MobileFloatingNavProps> = ({
                           <Pencil className="h-3.5 w-3.5 text-[var(--pc-text-muted)]" />
                         </div>
                         <div className="font-mono-num text-[11px] text-[var(--pc-text-muted)]">
-                          {profile ? `Rating ${profile.elo_rating} · Tap to rename` : 'Name-only instant identity'}
+                          {profile ? `Rating ${profile.elo_rating} · Tap to manage` : 'Guest or permanent account'}
                         </div>
                       </div>
                     </button>
@@ -401,7 +401,7 @@ export const MobileFloatingNav: React.FC<MobileFloatingNavProps> = ({
                       type="button"
                       onClick={() => setSheet(null)}
                       aria-label="Close You hub"
-                      className="rounded-lg p-1.5 text-[var(--pc-text-muted)]"
+                      className="rounded-lg p-1.5 text-[var(--pc-text-muted)] hover:bg-[var(--pc-elevated)] hover:text-[var(--pc-text)]"
                     >
                       <X className="h-4 w-4" />
                     </button>

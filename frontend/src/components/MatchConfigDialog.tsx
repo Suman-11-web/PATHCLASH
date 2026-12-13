@@ -120,17 +120,17 @@ export const MatchConfigDialog: React.FC<MatchConfigDialogProps> = ({
       aria-modal="true"
       aria-label={meta.title}
     >
-      <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-xl border border-[var(--pc-border-strong)] bg-[var(--pc-surface)] p-5 shadow-2xl">
+      <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-[var(--pc-border-strong)] bg-[var(--pc-surface)] p-5 shadow-2xl">
         <div className="flex items-start justify-between gap-3 border-b border-[var(--pc-border)] pb-3.5">
           <div>
-            <h2 className="text-base font-bold text-[var(--pc-text)]">{meta.title}</h2>
+            <h2 className="text-base font-extrabold tracking-tight text-[var(--pc-text)]">{meta.title}</h2>
             <p className="mt-0.5 text-xs text-[var(--pc-text-muted)]">{meta.subtitle}</p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close configuration"
-            className="rounded-lg p-1.5 text-[var(--pc-text-muted)] hover:bg-[var(--pc-elevated)] hover:text-[var(--pc-text)]"
+            className="rounded-lg p-1.5 text-[var(--pc-text-muted)] transition hover:bg-[var(--pc-elevated)] hover:text-[var(--pc-text)]"
           >
             <X className="h-4 w-4" />
           </button>

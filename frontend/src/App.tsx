@@ -181,7 +181,6 @@ export const App: React.FC = () => {
   }, [queueTicket, pollQueue]);
 
   // Global scroll-to-top whenever the active page/view or info page changes
-  // (fixes footer links leaving the viewport stuck at the bottom of the new page)
   useEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
     document.documentElement.scrollTop = 0;
@@ -254,24 +253,42 @@ export const App: React.FC = () => {
     window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
   };
 
-  const navItems: Array<{ id: ActiveView; label: string; testId: string; icon: React.ReactNode }> = [
-    { id: 'lobby', label: 'Play', testId: 'nav-play', icon: <Home className="h-4 w-4" /> },
-    { id: 'tournaments', label: 'Tournaments', testId: 'nav-tournaments', icon: <Award className="h-4 w-4" /> },
-    { id: 'puzzles', label: 'Puzzles', testId: 'nav-puzzles', icon: <Puzzle className="h-4 w-4" /> },
-    { id: 'leaderboard', label: 'Rankings', testId: 'nav-rankings', icon: <Trophy className="h-4 w-4" /> },
-    { id: 'profile', label: 'Profile', testId: 'nav-profile', icon: <UserRound className="h-4 w-4" /> },
+  const navGroups: Array<{
+    label: string;
+    items: Array<{ id: ActiveView; label: string; testId: string; icon: React.ReactNode }>;
+  }> = [
     {
-      id: onlineMatch ? 'online_match' : 'match',
-      label: onlineMatch ? 'Active Match' : gamePly > 0 ? 'Active Match' : 'Arena',
-      testId: 'nav-arena',
-      icon: <Swords className="h-4 w-4" />,
+      label: 'Play',
+      items: [
+        { id: 'lobby', label: 'Play', testId: 'nav-play', icon: <Home className="h-4 w-4" /> },
+        {
+          id: onlineMatch ? 'online_match' : 'match',
+          label: onlineMatch ? 'Active Match' : gamePly > 0 ? 'Active Match' : 'Arena',
+          testId: 'nav-arena',
+          icon: <Swords className="h-4 w-4" />,
+        },
+        { id: 'tournaments', label: 'Tournaments', testId: 'nav-tournaments', icon: <Award className="h-4 w-4" /> },
+        { id: 'puzzles', label: 'Puzzles', testId: 'nav-puzzles', icon: <Puzzle className="h-4 w-4" /> },
+      ],
     },
-    { id: 'tutorial', label: 'How to Play', testId: 'nav-tutorial', icon: <BookOpen className="h-4 w-4" /> },
-    { id: 'studio', label: 'Board Studio', testId: 'nav-settings', icon: <Palette className="h-4 w-4" /> },
-    { id: 'settings', label: 'Settings', testId: 'nav-preferences', icon: <Settings className="h-4 w-4" /> },
-    ...(isAdmin
-      ? [{ id: 'admin' as ActiveView, label: 'Super Admin', testId: 'nav-admin', icon: <Shield className="h-4 w-4" /> }]
-      : []),
+    {
+      label: 'Community',
+      items: [
+        { id: 'leaderboard', label: 'Rankings', testId: 'nav-rankings', icon: <Trophy className="h-4 w-4" /> },
+        { id: 'profile', label: 'Profile', testId: 'nav-profile', icon: <UserRound className="h-4 w-4" /> },
+        { id: 'tutorial', label: 'How to Play', testId: 'nav-tutorial', icon: <BookOpen className="h-4 w-4" /> },
+      ],
+    },
+    {
+      label: 'Customization',
+      items: [
+        { id: 'studio', label: 'Board Studio', testId: 'nav-settings', icon: <Palette className="h-4 w-4" /> },
+        { id: 'settings', label: 'Settings', testId: 'nav-preferences', icon: <Settings className="h-4 w-4" /> },
+        ...(isAdmin
+          ? [{ id: 'admin' as ActiveView, label: 'Super Admin', testId: 'nav-admin', icon: <Shield className="h-4 w-4" /> }]
+          : []),
+      ],
+    },
   ];
 
   const isInMatchView = view === 'match' || view === 'online_match';
@@ -280,135 +297,155 @@ export const App: React.FC = () => {
     <div className="flex min-h-dvh w-full bg-[var(--pc-bg)] text-[var(--pc-text)]">
       {/* Desktop Sticky Collapsible Sidebar (hidden during active gameplay for distraction-free focus) */}
       {!isInMatchView && (
-      <aside
-        data-testid="desktop-sidebar"
-        className={`sticky top-0 hidden h-[100dvh] shrink-0 flex-col justify-between overflow-y-auto border-r border-[var(--pc-border)] bg-[var(--pc-surface)] transition-[width] duration-200 lg:flex ${
-          sidebarCollapsed ? 'w-[68px] px-2.5 py-4' : 'w-56 p-3.5'
-        }`}
-      >
-        <div className="space-y-5">
-          <div className="flex items-center justify-between gap-1">
-            <button
-              type="button"
-              onClick={() => setView('lobby')}
-              className="min-w-0 text-left focus:outline-none"
-              title="PathClash Lobby"
-            >
-              <BrandLogo compact={sidebarCollapsed} showTagline={!sidebarCollapsed} />
-            </button>
-            <button
-              type="button"
-              data-testid="sidebar-collapse-btn"
-              onClick={() => setSidebarCollapsed((c) => !c)}
-              aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-              title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-              className="rounded-lg p-1.5 text-[var(--pc-text-muted)] transition hover:bg-[var(--pc-elevated)] hover:text-[var(--pc-text)]"
-            >
-              {sidebarCollapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
-            </button>
-          </div>
-
-          <nav className="space-y-0.5" aria-label="Main navigation">
-            {navItems.map((item) => {
-              const active = view === item.id;
-              return (
-                <button
-                  key={item.testId}
-                  type="button"
-                  data-testid={item.testId}
-                  title={sidebarCollapsed ? item.label : undefined}
-                  onClick={() => {
-                    if (item.id === 'profile') openProfile(null);
-                    else setView(item.id);
-                  }}
-                  className={`flex w-full items-center rounded-lg px-2.5 py-2 text-[13px] font-semibold transition ${
-                    sidebarCollapsed ? 'justify-center' : 'gap-2.5'
-                  } ${
-                    active
-                      ? 'bg-[#8B5CF6]/15 text-[var(--pc-text)] ring-1 ring-[#8B5CF6]/35'
-                      : 'text-[var(--pc-text-muted)] hover:bg-[var(--pc-elevated)] hover:text-[var(--pc-text)]'
-                  }`}
-                >
-                  <span className={active ? 'text-[#8B5CF6]' : ''}>{item.icon}</span>
-                  {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
-                </button>
-              );
-            })}
-          </nav>
-        </div>
-
-        {/* Name-Only Identity + Status + Theme */}
-        <div className="space-y-2 border-t border-[var(--pc-border)] pt-3">
-          <button
-            type="button"
-            data-testid="sidebar-identity-btn"
-            onClick={() => setNameModalOpen(true)}
-            title={profile ? `${profile.display_name} — Edit name` : 'Set Player Name'}
-            className={`flex w-full items-center rounded-lg border border-[var(--pc-border)] bg-[var(--pc-bg)]/70 p-2 text-left transition hover:border-[#8B5CF6]/50 ${
-              sidebarCollapsed ? 'justify-center' : 'justify-between gap-2'
-            }`}
-          >
-            <div className="flex min-w-0 items-center gap-2">
-              <span
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
-                style={{ backgroundColor: profile?.avatar_color ?? '#8B5CF6' }}
+        <aside
+          data-testid="desktop-sidebar"
+          className={`sticky top-0 hidden h-[100dvh] shrink-0 flex-col justify-between overflow-y-auto border-r border-[var(--pc-border)] bg-[var(--pc-surface)] transition-[width] duration-200 lg:flex ${
+            sidebarCollapsed ? 'w-[74px] px-2.5 py-4' : 'w-[236px] px-3.5 py-4'
+          }`}
+        >
+          <div className="space-y-5">
+            <div className={`flex items-center ${sidebarCollapsed ? 'flex-col gap-2.5' : 'justify-between gap-1.5'}`}>
+              <button
+                type="button"
+                onClick={() => setView('lobby')}
+                className="min-w-0 text-left focus:outline-none"
+                title="PathClash Lobby"
               >
-                {(profile?.display_name || 'P').slice(0, 1).toUpperCase()}
-              </span>
-              {!sidebarCollapsed && (
-                <div className="min-w-0">
-                  <div className="truncate text-xs font-bold text-[var(--pc-text)]">
-                    {profile?.display_name ?? 'Set Player Name'}
-                  </div>
-                  <div className="text-[10px] text-[var(--pc-text-muted)]">
-                    {profile
-                      ? profile.is_guest
-                        ? 'Guest · Tap for Email Login'
-                        : 'Permanent Account'
-                      : 'Guest or Email Login'}
+                <BrandLogo compact={sidebarCollapsed} showTagline={!sidebarCollapsed} />
+              </button>
+              <button
+                type="button"
+                data-testid="sidebar-collapse-btn"
+                onClick={() => setSidebarCollapsed((c) => !c)}
+                aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+                title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+                className="rounded-lg border border-transparent p-1.5 text-[var(--pc-text-muted)] transition hover:border-[var(--pc-border)] hover:bg-[var(--pc-elevated)] hover:text-[var(--pc-text)]"
+              >
+                {sidebarCollapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
+              </button>
+            </div>
+
+            <nav className="space-y-4" aria-label="Main navigation">
+              {navGroups.map((group) => (
+                <div key={group.label} className="space-y-1">
+                  {!sidebarCollapsed ? (
+                    <div className="px-2.5 pb-1 text-[10px] font-bold uppercase tracking-[0.12em] text-[var(--pc-text-muted)]/75">
+                      {group.label}
+                    </div>
+                  ) : (
+                    <div className="mx-auto my-1.5 h-px w-6 bg-[var(--pc-border)]" aria-hidden="true" />
+                  )}
+
+                  <div className="space-y-0.5">
+                    {group.items.map((item) => {
+                      const active = view === item.id;
+                      return (
+                        <button
+                          key={item.testId}
+                          type="button"
+                          data-testid={item.testId}
+                          title={sidebarCollapsed ? item.label : undefined}
+                          onClick={() => {
+                            if (item.id === 'profile') openProfile(null);
+                            else setView(item.id);
+                          }}
+                          className={`group relative flex w-full items-center rounded-lg px-2.5 py-2 text-[13px] font-semibold transition ${
+                            sidebarCollapsed ? 'justify-center' : 'gap-2.5'
+                          } ${
+                            active
+                              ? 'bg-[#8B5CF6]/14 text-[var(--pc-text)] ring-1 ring-[#8B5CF6]/30'
+                              : 'text-[var(--pc-text-muted)] hover:bg-[var(--pc-elevated)] hover:text-[var(--pc-text)]'
+                          }`}
+                        >
+                          {active && !sidebarCollapsed && (
+                            <span
+                              aria-hidden="true"
+                              className="absolute top-1.5 bottom-1.5 left-0 w-[3px] rounded-r-full bg-[#8B5CF6]"
+                            />
+                          )}
+                          <span className={active ? 'text-[#A78BFA]' : 'transition group-hover:text-[var(--pc-text)]'}>
+                            {item.icon}
+                          </span>
+                          {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
-              )}
-            </div>
-            {!sidebarCollapsed && <Pencil className="h-3.5 w-3.5 shrink-0 text-[var(--pc-text-muted)]" />}
-          </button>
-
-          <div
-            data-testid="network-status-badge"
-            title={isOnline ? 'Online' : 'Offline Mode'}
-            className={`flex items-center rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold ${
-              sidebarCollapsed ? 'justify-center' : 'justify-between'
-            } ${
-              isOnline
-                ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300'
-                : 'border-amber-500/35 bg-amber-500/15 text-amber-300'
-            }`}
-          >
-            {!sidebarCollapsed && <span>{isOnline ? 'Online' : 'Offline Mode'}</span>}
-            {isOnline ? <Wifi className="h-3.5 w-3.5" /> : <WifiOff className="h-3.5 w-3.5" />}
+              ))}
+            </nav>
           </div>
 
-          <button
-            type="button"
-            onClick={toggleUITheme}
-            title={uiTheme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-            className={`flex w-full items-center rounded-lg border border-[var(--pc-border)] bg-[var(--pc-bg)]/50 px-2.5 py-1.5 text-xs font-semibold text-[var(--pc-text-muted)] transition hover:text-[var(--pc-text)] ${
-              sidebarCollapsed ? 'justify-center' : 'justify-between'
-            }`}
-          >
-            {!sidebarCollapsed && <span>{uiTheme === 'dark' ? 'Dark Mode' : 'Light Mode'}</span>}
-            {uiTheme === 'dark' ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
-          </button>
-        </div>
-      </aside>
+          {/* Identity + Status + Theme */}
+          <div className="space-y-2 border-t border-[var(--pc-border)] pt-3.5">
+            <button
+              type="button"
+              data-testid="sidebar-identity-btn"
+              onClick={() => setNameModalOpen(true)}
+              title={profile ? `${profile.display_name} — Manage player account` : 'Set Player Name'}
+              className={`flex w-full items-center rounded-xl border border-[var(--pc-border)] bg-[var(--pc-bg)]/75 p-2 text-left transition hover:border-[#8B5CF6]/45 ${
+                sidebarCollapsed ? 'justify-center' : 'justify-between gap-2'
+              }`}
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                <span
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-xs font-extrabold text-white shadow-xs"
+                  style={{ backgroundColor: profile?.avatar_color ?? '#8B5CF6' }}
+                >
+                  {(profile?.display_name || 'P').slice(0, 1).toUpperCase()}
+                </span>
+                {!sidebarCollapsed && (
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-bold text-[var(--pc-text)]">
+                      {profile?.display_name ?? 'Set Player Name'}
+                    </div>
+                    <div className="truncate text-[10px] text-[var(--pc-text-muted)]">
+                      {profile
+                        ? profile.is_guest
+                          ? 'Guest · Save progress'
+                          : `Rating ${profile.elo_rating}`
+                        : 'Guest or Email Login'}
+                    </div>
+                  </div>
+                )}
+              </div>
+              {!sidebarCollapsed && <Pencil className="h-3.5 w-3.5 shrink-0 text-[var(--pc-text-muted)]" />}
+            </button>
+
+            <div className={`grid gap-1.5 ${sidebarCollapsed ? 'grid-cols-1' : 'grid-cols-2'}`}>
+              <div
+                data-testid="network-status-badge"
+                title={isOnline ? 'Online' : 'Offline Mode'}
+                className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-1.5 text-[11px] font-semibold ${
+                  isOnline
+                    ? 'border-[#34D399]/25 bg-[#34D399]/10 text-emerald-300'
+                    : 'border-amber-500/35 bg-amber-500/15 text-amber-300'
+                }`}
+              >
+                {isOnline ? <Wifi className="h-3.5 w-3.5 shrink-0" /> : <WifiOff className="h-3.5 w-3.5 shrink-0" />}
+                {!sidebarCollapsed && <span className="truncate">{isOnline ? 'Online' : 'Offline Mode'}</span>}
+              </div>
+
+              <button
+                type="button"
+                onClick={toggleUITheme}
+                title={uiTheme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+                className="flex items-center justify-center gap-1.5 rounded-lg border border-[var(--pc-border)] bg-[var(--pc-bg)]/55 px-2 py-1.5 text-[11px] font-semibold text-[var(--pc-text-muted)] transition hover:border-[var(--pc-border-strong)] hover:text-[var(--pc-text)]"
+              >
+                {uiTheme === 'dark' ? <Moon className="h-3.5 w-3.5 shrink-0" /> : <Sun className="h-3.5 w-3.5 shrink-0" />}
+                {!sidebarCollapsed && <span className="truncate">{uiTheme === 'dark' ? 'Dark' : 'Light'}</span>}
+              </button>
+            </div>
+          </div>
+        </aside>
       )}
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Compact Mobile Top Header */}
+        {/* Compact Mobile Top Header (56px) */}
         {!isInMatchView && (
-          <header className="sticky top-0 z-30 flex items-center justify-between border-b border-[var(--pc-border)] bg-[var(--pc-surface)]/95 px-3.5 py-2.5 backdrop-blur lg:hidden">
-            <button type="button" onClick={() => setView('lobby')}>
+          <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-[var(--pc-border)] bg-[var(--pc-surface)]/92 px-3.5 backdrop-blur-md lg:hidden">
+            <button type="button" onClick={() => setView('lobby')} className="focus:outline-none">
               <BrandLogo compact={false} />
             </button>
             <div className="flex items-center gap-1.5">
@@ -417,7 +454,7 @@ export const App: React.FC = () => {
                   type="button"
                   onClick={() => setView('admin')}
                   aria-label="Super Admin"
-                  className="rounded-lg border border-[#8B5CF6]/40 bg-[#8B5CF6]/15 p-1.5 text-[#C4B5FD]"
+                  className="rounded-lg border border-[#8B5CF6]/40 bg-[#8B5CF6]/15 p-2 text-[#C4B5FD]"
                 >
                   <Shield className="h-4 w-4" />
                 </button>
@@ -426,7 +463,7 @@ export const App: React.FC = () => {
                 type="button"
                 data-testid="mobile-identity-btn"
                 onClick={() => setNameModalOpen(true)}
-                className="inline-flex max-w-[130px] items-center gap-1.5 rounded-lg border border-[var(--pc-border)] bg-[var(--pc-elevated)] px-2.5 py-1.5 text-xs font-bold text-[var(--pc-text)]"
+                className="inline-flex max-w-[136px] items-center gap-1.5 rounded-lg border border-[var(--pc-border)] bg-[var(--pc-elevated)] px-2.5 py-1.5 text-xs font-bold text-[var(--pc-text)] transition hover:border-[#8B5CF6]/45"
               >
                 <span
                   className="h-2 w-2 shrink-0 rounded-full"
@@ -438,7 +475,7 @@ export const App: React.FC = () => {
                 type="button"
                 onClick={toggleUITheme}
                 aria-label="Toggle theme"
-                className="rounded-lg border border-[var(--pc-border)] bg-[var(--pc-elevated)] p-1.5 text-[var(--pc-text-muted)]"
+                className="rounded-lg border border-[var(--pc-border)] bg-[var(--pc-elevated)] p-2 text-[var(--pc-text-muted)] transition hover:text-[var(--pc-text)]"
               >
                 {uiTheme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
               </button>
@@ -604,13 +641,11 @@ export const App: React.FC = () => {
         </main>
 
         {!isInMatchView && (
-          <div className="pb-floating-nav lg:pb-0">
-            <Footer serverHealthy={serverHealthy} onNavigate={handleFooterNavigate} />
-          </div>
+          <Footer serverHealthy={serverHealthy} onNavigate={handleFooterNavigate} />
         )}
       </div>
 
-      {/* Instagram-Inspired Floating Scroll-Aware Mobile Navigation */}
+      {/* Translucent Floating Scroll-Aware Mobile Navigation */}
       <MobileFloatingNav
         activeView={view}
         hiddenForMatch={isInMatchView}

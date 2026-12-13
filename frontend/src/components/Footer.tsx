@@ -1,5 +1,5 @@
 import React from 'react';
-import { Moon, Sun } from 'lucide-react';
+import { Instagram, Mail, Moon, Sun } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { usePwaStore } from '../stores/usePwaStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
@@ -41,7 +41,7 @@ export const Footer: React.FC<FooterProps> = ({ serverHealthy, onNavigate }) => 
   const statusDotClass = !isOnline
     ? 'bg-amber-400'
     : serverHealthy === true
-    ? 'bg-emerald-400'
+    ? 'bg-[#34D399]'
     : serverHealthy === false
     ? 'bg-red-400'
     : 'bg-slate-400';
@@ -52,7 +52,7 @@ export const Footer: React.FC<FooterProps> = ({ serverHealthy, onNavigate }) => 
       type="button"
       data-testid={testId ?? `footer-link-${target}`}
       onClick={() => onNavigate(target)}
-      className="block text-left text-xs text-[var(--pc-text-muted)] transition hover:text-[var(--pc-text)]"
+      className="block py-0.5 text-left text-xs text-[var(--pc-text-muted)] transition hover:text-[var(--pc-text)]"
     >
       {label}
     </button>
@@ -61,83 +61,96 @@ export const Footer: React.FC<FooterProps> = ({ serverHealthy, onNavigate }) => 
   return (
     <footer
       data-testid="site-footer"
-      className="mt-10 border-t border-[var(--pc-border)] bg-[var(--pc-surface)] pb-20 lg:pb-0"
+      className="mt-10 border-t border-[var(--pc-border)] bg-[var(--pc-surface)] pb-[calc(5.25rem+env(safe-area-inset-bottom,0px))] lg:pb-0"
     >
-      <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
-        <div className="grid gap-8 sm:grid-cols-2 lg:grid-cols-4">
-          <div className="space-y-2.5">
+      <div className="mx-auto max-w-[1440px] px-4 py-8 sm:px-6 lg:px-8 lg:py-10">
+        {/* 4-column desktop grid / compact 2-column mobile grid */}
+        <div className="grid gap-7 sm:grid-cols-2 lg:grid-cols-[1.35fr_0.95fr_0.95fr_1.15fr] lg:gap-8">
+          {/* Column 1: Brand & Positioning */}
+          <div className="space-y-3 sm:col-span-2 lg:col-span-1">
             <BrandLogo compact={false} showTagline />
             <p className="max-w-xs text-xs leading-relaxed text-[var(--pc-text-muted)]">
-              Competitive path-racing and barricade strategy on a 9×9 board. Play online
-              multiplayer, four-player arena, tactical puzzles, and offline against PathBot.
+              Competitive path-racing and barricade strategy on a 9×9 board. Play online 1v1,
+              four-player arena, tactical puzzles, and offline against PathBot.
             </p>
-          </div>
-
-          <div className="space-y-2">
-            <h3 className="text-[11px] font-bold uppercase tracking-wider text-[var(--pc-text)]">
-              Play
-            </h3>
-            <div className="space-y-1.5">
-              {linkBtn('Quick Play', 'quick_play')}
-              {linkBtn('Ranked Arena', 'ranked')}
-              {linkBtn('Four-Player Arena', 'four_player')}
-              {linkBtn('Play vs Computer', 'computer')}
-              {linkBtn('Tournaments', 'tournaments')}
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            <h3 className="text-[11px] font-bold uppercase tracking-wider text-[var(--pc-text)]">
-              Resources
-            </h3>
-            <div className="space-y-1.5">
-              {linkBtn('How to Play', 'tutorial')}
-              {linkBtn('Game Rules', 'rules')}
-              {linkBtn('Tactical Puzzles', 'puzzles')}
-              {linkBtn('Frequently Asked Questions', 'faq')}
-              {linkBtn('Changelog', 'changelog')}
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            <h3 className="text-[11px] font-bold uppercase tracking-wider text-[var(--pc-text)]">
-              Legal &amp; Support
-            </h3>
-            <div className="space-y-1.5">
-              {linkBtn('Privacy Policy', 'privacy')}
-              {linkBtn('Terms of Service', 'terms')}
-              {linkBtn('Fair Play Policy', 'fair-play')}
-              {linkBtn('Contact & Feature Requests', 'contact')}
-              {linkBtn('Report a Problem', 'report')}
+            <div className="flex flex-wrap items-center gap-2 pt-1">
               <a
                 href="mailto:sumanofficial.dev@gmail.com"
                 data-testid="footer-support-email"
-                className="block pt-1 text-xs font-medium text-[#A78BFA] transition hover:underline"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--pc-border)] bg-[var(--pc-bg)]/60 px-2.5 py-1.5 text-[11px] font-medium text-[#A78BFA] transition hover:border-[#8B5CF6]/50 hover:text-[var(--pc-text)]"
               >
-                sumanofficial.dev@gmail.com
+                <Mail className="h-3.5 w-3.5 shrink-0" />
+                <span>sumanofficial.dev@gmail.com</span>
               </a>
               <a
                 href="https://instagram.com/__suman._.007"
                 target="_blank"
                 rel="noopener noreferrer"
                 data-testid="footer-support-instagram"
-                className="block text-xs font-medium text-[#22D3EE] transition hover:underline"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--pc-border)] bg-[var(--pc-bg)]/60 px-2.5 py-1.5 text-[11px] font-medium text-[#22D3EE] transition hover:border-[#22D3EE]/50 hover:text-[var(--pc-text)]"
               >
-                Instagram: @__suman._.007
+                <Instagram className="h-3.5 w-3.5 shrink-0" />
+                <span>@__suman._.007</span>
               </a>
+            </div>
+          </div>
+
+          {/* Mobile compact 2-col wrapper for Play & Resources; flat columns on lg */}
+          <div className="grid grid-cols-2 gap-6 sm:col-span-2 lg:col-span-2 lg:grid-cols-2 lg:gap-8">
+            {/* Column 2: Play */}
+            <div className="space-y-2.5">
+              <h3 className="text-[11px] font-bold uppercase tracking-wider text-[var(--pc-text)]">
+                Play
+              </h3>
+              <div className="space-y-1.5">
+                {linkBtn('Quick Play', 'quick_play')}
+                {linkBtn('Ranked Arena', 'ranked')}
+                {linkBtn('Four-Player Arena', 'four_player')}
+                {linkBtn('Play vs PathBot', 'computer')}
+                {linkBtn('Tournaments', 'tournaments')}
+              </div>
+            </div>
+
+            {/* Column 3: Resources */}
+            <div className="space-y-2.5">
+              <h3 className="text-[11px] font-bold uppercase tracking-wider text-[var(--pc-text)]">
+                Resources
+              </h3>
+              <div className="space-y-1.5">
+                {linkBtn('How to Play', 'tutorial')}
+                {linkBtn('Game Rules', 'rules')}
+                {linkBtn('Tactical Puzzles', 'puzzles')}
+                {linkBtn('FAQ', 'faq')}
+                {linkBtn('Changelog', 'changelog')}
+              </div>
+            </div>
+          </div>
+
+          {/* Column 4: Legal & Support */}
+          <div className="space-y-2.5 sm:col-span-2 lg:col-span-1">
+            <h3 className="text-[11px] font-bold uppercase tracking-wider text-[var(--pc-text)]">
+              Legal &amp; Support
+            </h3>
+            <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 lg:grid-cols-1">
+              {linkBtn('Privacy Policy', 'privacy')}
+              {linkBtn('Terms of Service', 'terms')}
+              {linkBtn('Fair Play Policy', 'fair-play')}
+              {linkBtn('Contact & Feature Requests', 'contact')}
+              {linkBtn('Report a Problem', 'report')}
             </div>
           </div>
         </div>
 
+        {/* Bottom Utility Bar */}
         <div className="mt-7 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--pc-border)] pt-4 text-[11px] text-[var(--pc-text-muted)]">
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             <span>© {new Date().getFullYear()} PathClash</span>
-            <span className="font-mono-num rounded border border-[var(--pc-border)] px-1.5 py-0.5 text-[10px]">
+            <span className="font-mono-num rounded-md border border-[var(--pc-border)] bg-[var(--pc-bg)]/50 px-1.5 py-0.5 text-[10px] font-semibold">
               v2.0
             </span>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <span
               data-testid="footer-server-status"
               className="inline-flex items-center gap-1.5 font-medium"
