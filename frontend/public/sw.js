@@ -49,7 +49,8 @@ self.addEventListener('fetch', (event) => {
     url.pathname.startsWith('/api/auth/') ||
     url.pathname.startsWith('/api/games/') ||
     url.pathname.startsWith('/api/matchmaking/') ||
-    url.pathname.startsWith('/api/tournaments/')
+    url.pathname.startsWith('/api/tournaments/') ||
+    url.pathname.startsWith('/api/admin/')
   ) {
     return;
   }

@@ -18,7 +18,10 @@ def _configure_sqlite(sender, connection, **kwargs):
     """
     if connection.vendor != "sqlite":
         return
-    desired_mode = os.environ.get("PATHCLASH_SQLITE_JOURNAL_MODE", "WAL").strip().upper()
+    from django.conf import settings
+
+    default_mode = "WAL" if getattr(settings, "DEBUG", False) else "DELETE"
+    desired_mode = os.environ.get("PATHCLASH_SQLITE_JOURNAL_MODE", default_mode).strip().upper()
     if desired_mode not in ("WAL", "DELETE", "TRUNCATE", "PERSIST", "MEMORY"):
         desired_mode = "DELETE"
     with connection.cursor() as cursor:
