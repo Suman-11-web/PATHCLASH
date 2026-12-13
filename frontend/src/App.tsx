@@ -28,16 +28,23 @@ import { PlayerNameModal } from './components/PlayerNameModal';
 import { LeaderboardPage } from './pages/LeaderboardPage';
 import { LobbyPage } from './pages/LobbyPage';
 import { MatchPage } from './pages/MatchPage';
-import { OnlineMatchPage } from './pages/OnlineMatchPage';
-import { RoomWaitingPage } from './pages/RoomWaitingPage';
 import type { InfoPageSlug } from './pages/InfoPage';
 import type { ProfileSectionTarget } from './pages/ProfilePage';
+import { usePageSeo } from './seo/usePageSeo';
+import type { PublicSeoSlug } from './seo/seoConfig';
 import { api, type PublicStatusDTO, type ReplayBundleDTO } from './services/api';
 import { useAuthStore } from './stores/useAuthStore';
 import { useGameStore } from './stores/useGameStore';
 import { useOnlineStore } from './stores/useOnlineStore';
 import { usePwaStore } from './stores/usePwaStore';
 import { useSettingsStore } from './stores/useSettingsStore';
+
+const OnlineMatchPage = lazy(() =>
+  import('./pages/OnlineMatchPage').then((m) => ({ default: m.OnlineMatchPage }))
+);
+const RoomWaitingPage = lazy(() =>
+  import('./pages/RoomWaitingPage').then((m) => ({ default: m.RoomWaitingPage }))
+);
 
 const ProfilePage = lazy(() =>
   import('./pages/ProfilePage').then((m) => ({ default: m.ProfilePage }))
@@ -80,9 +87,72 @@ type ActiveView =
   | 'info'
   | 'admin';
 
+const INFO_PATH_SLUGS = new Set<InfoPageSlug>([
+  'about',
+  'rules',
+  'faq',
+  'changelog',
+  'privacy',
+  'terms',
+  'fair-play',
+  'contact',
+  'report',
+]);
+
+function parseRouteFromPathname(pathname: string): {
+  view: ActiveView;
+  infoSlug?: InfoPageSlug;
+  lobbySeoSlug?: PublicSeoSlug;
+} {
+  const clean = pathname.replace(/\/+$/, '') || '/';
+  if (clean === '/' || clean === '/index.html') return { view: 'lobby', lobbySeoSlug: 'home' };
+  if (clean === '/how-to-play') return { view: 'tutorial' };
+  if (clean === '/play-vs-pathbot') return { view: 'lobby', lobbySeoSlug: 'play-vs-pathbot' };
+  if (clean === '/four-player-arena') return { view: 'lobby', lobbySeoSlug: 'four-player-arena' };
+  if (clean === '/puzzles') return { view: 'puzzles' };
+  if (clean === '/rankings') return { view: 'leaderboard' };
+  if (clean === '/tournaments') return { view: 'tournaments' };
+  const candidate = clean.slice(1) as InfoPageSlug;
+  if (INFO_PATH_SLUGS.has(candidate)) {
+    return { view: 'info', infoSlug: candidate };
+  }
+  return { view: 'lobby', lobbySeoSlug: 'home' };
+}
+
+function getPublicPathForState(
+  view: ActiveView,
+  infoSlug: InfoPageSlug,
+  lobbySeoSlug: PublicSeoSlug
+): string | null {
+  switch (view) {
+    case 'lobby':
+      if (lobbySeoSlug === 'play-vs-pathbot') return '/play-vs-pathbot';
+      if (lobbySeoSlug === 'four-player-arena') return '/four-player-arena';
+      return '/';
+    case 'tutorial':
+      return '/how-to-play';
+    case 'puzzles':
+      return '/puzzles';
+    case 'leaderboard':
+      return '/rankings';
+    case 'tournaments':
+      return '/tournaments';
+    case 'info':
+      return `/${infoSlug}`;
+    default:
+      return null;
+  }
+}
+
 export const App: React.FC = () => {
-  const [view, setView] = useState<ActiveView>('lobby');
-  const [infoSlug, setInfoSlug] = useState<InfoPageSlug>('rules');
+  const initialRoute = parseRouteFromPathname(
+    typeof window !== 'undefined' ? window.location.pathname : '/'
+  );
+  const [view, setView] = useState<ActiveView>(initialRoute.view);
+  const [infoSlug, setInfoSlug] = useState<InfoPageSlug>(initialRoute.infoSlug ?? 'rules');
+  const [lobbySeoSlug, setLobbySeoSlug] = useState<PublicSeoSlug>(
+    initialRoute.lobbySeoSlug ?? 'home'
+  );
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [nameModalOpen, setNameModalOpen] = useState(false);
   const [selectedProfileUsername, setSelectedProfileUsername] = useState<string | null>(null);
@@ -180,6 +250,64 @@ export const App: React.FC = () => {
     return () => window.clearInterval(id);
   }, [queueTicket, pollQueue]);
 
+  // Determine active public SEO slug (null for private/app-only views -> noindex, nofollow)
+  const activeSeoSlug: PublicSeoSlug | null = (() => {
+    if (view === 'lobby') return lobbySeoSlug;
+    if (view === 'tutorial') return 'how-to-play';
+    if (view === 'puzzles') return 'puzzles';
+    if (view === 'leaderboard') return 'rankings';
+    if (view === 'tournaments') return 'tournaments';
+    if (view === 'info' && infoSlug !== 'report') return infoSlug;
+    return null;
+  })();
+
+  const privateTitle = (() => {
+    switch (view) {
+      case 'match':
+      case 'online_match':
+        return 'Active Match | PathClash';
+      case 'room':
+        return 'Private Room | PathClash';
+      case 'replay':
+        return 'Replay Studio | PathClash';
+      case 'profile':
+        return 'Player Profile | PathClash';
+      case 'studio':
+        return 'Board Studio | PathClash';
+      case 'settings':
+        return 'Settings | PathClash';
+      case 'admin':
+        return 'Super Admin | PathClash';
+      case 'info':
+        return 'Report a Problem | PathClash';
+      default:
+        return 'PathClash';
+    }
+  })();
+
+  usePageSeo({ publicSlug: activeSeoSlug, privateTitle });
+
+  // Keep browser URL synced with crawlable public routes & handle back/forward
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (window.location.search) return;
+    const nextPath = getPublicPathForState(view, infoSlug, lobbySeoSlug);
+    if (nextPath && window.location.pathname !== nextPath) {
+      window.history.pushState({ view, infoSlug, lobbySeoSlug }, '', nextPath);
+    }
+  }, [view, infoSlug, lobbySeoSlug]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const parsed = parseRouteFromPathname(window.location.pathname);
+      setView(parsed.view);
+      if (parsed.infoSlug) setInfoSlug(parsed.infoSlug);
+      if (parsed.lobbySeoSlug) setLobbySeoSlug(parsed.lobbySeoSlug);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
   // Global scroll-to-top whenever the active page/view or info page changes
   useEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
@@ -214,6 +342,7 @@ export const App: React.FC = () => {
   };
 
   const handleMobileNav = (target: MobileNavTarget) => {
+    if (target === 'lobby') setLobbySeoSlug('home');
     if (target === 'profile') openProfile(null);
     else setView(target);
     window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
@@ -223,7 +352,11 @@ export const App: React.FC = () => {
     switch (target) {
       case 'quick_play':
       case 'ranked':
+        setLobbySeoSlug('home');
+        setView('lobby');
+        break;
       case 'four_player':
+        setLobbySeoSlug('four-player-arena');
         setView('lobby');
         break;
       case 'computer':
@@ -233,12 +366,16 @@ export const App: React.FC = () => {
       case 'tournaments':
         setView('tournaments');
         break;
+      case 'rankings':
+        setView('leaderboard');
+        break;
       case 'tutorial':
         setView('tutorial');
         break;
       case 'puzzles':
         setView('puzzles');
         break;
+      case 'about':
       case 'rules':
       case 'faq':
       case 'changelog':

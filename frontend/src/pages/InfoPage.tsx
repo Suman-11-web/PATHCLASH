@@ -18,6 +18,7 @@ import { copyToClipboard } from '../services/debug';
 import { useAuthStore } from '../stores/useAuthStore';
 
 export type InfoPageSlug =
+  | 'about'
   | 'rules'
   | 'faq'
   | 'changelog'
@@ -34,6 +35,7 @@ interface InfoPageProps {
 }
 
 const NAV_TABS: Array<{ slug: InfoPageSlug; label: string }> = [
+  { slug: 'about', label: 'About PathClash' },
   { slug: 'rules', label: 'Game Rules' },
   { slug: 'faq', label: 'FAQ' },
   { slug: 'changelog', label: 'Changelog' },
@@ -120,6 +122,24 @@ export const InfoPage: React.FC<InfoPageProps> = ({ slug, onBack, onNavigate }) 
       </div>
 
       <article className="pc-panel rounded-xl p-6 sm:p-8">
+        {slug === 'about' && (
+          <div className="space-y-5">
+            <header className="flex items-center gap-3 border-b border-[var(--pc-border)] pb-4">
+              <Sparkles className="h-5 w-5 text-[#8B5CF6]" />
+              <div>
+                <h1 className="text-xl font-bold text-[var(--pc-text)]">About PathClash</h1>
+                <p className="text-xs text-[var(--pc-text-muted)]">Every move matters. — Free browser-based barricade &amp; path-racing strategy</p>
+              </div>
+            </header>
+            <div className="space-y-3 text-sm leading-relaxed text-[var(--pc-text-muted)]">
+              <p>PathClash is a free online barricade strategy board game designed for instant, zero-friction play on desktop and mobile browsers. Race your pawn across a 9×9 grid while placing horizontal and vertical walls to lengthen your opponent&apos;s shortest route.</p>
+              <p><strong className="text-[var(--pc-text)]">Built for Competitive Integrity:</strong> Every online match, wall placement, and game clock runs on a server-authoritative engine with exact parity between the TypeScript client and Python backend. No player can ever be completely walled off thanks to live breadth-first search validation.</p>
+              <p><strong className="text-[var(--pc-text)]">Play Your Way:</strong> Jump into instant 1v1 Quick Play, climb the Elo-rated Ranked Arena, host private friend rooms or chaotic Four-Player Arena lobbies, sharpen tactics in daily puzzles, or train completely offline against five PathBot AI difficulty tiers.</p>
+              <p><strong className="text-[var(--pc-text)]">100% Free &amp; Open Access:</strong> PathClash has no ads, no pay-to-win upgrades, and no mandatory downloads—play immediately as a guest or create a permanent email account to preserve your stats across devices.</p>
+            </div>
+          </div>
+        )}
+
         {slug === 'rules' && (
           <div className="space-y-5">
             <header className="flex items-center gap-3 border-b border-[var(--pc-border)] pb-4">

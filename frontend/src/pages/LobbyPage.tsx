@@ -497,8 +497,9 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                 </span>
               </h1>
               <p className="max-w-xl text-sm leading-relaxed text-[var(--pc-text-muted)] sm:text-[15px]">
-                Race across a 9×9 tactical grid while reshaping your rival&apos;s shortest route with
-                precision barricades. Instant 1v1 matchmaking, four-player battles, and offline AI.
+                Play PathClash, a free online barricade and path-racing strategy board game on a 9×9
+                grid. Challenge friends, compete in 1v1 or four-player arena, solve tactical puzzles,
+                and master PathBot AI offline.
               </p>
             </div>
 

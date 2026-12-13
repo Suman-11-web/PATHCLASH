@@ -1,0 +1,16 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /admin
+Disallow: /settings
+Disallow: /profile
+Disallow: /studio
+Disallow: /room
+Disallow: /match
+Disallow: /replay
+Disallow: /report
+Disallow: /*?match=
+Disallow: /*?join=
+Disallow: /*?replay=
+
+Sitemap: https://pathclashgame.vercel.app/sitemap.xml

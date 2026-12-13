@@ -10,16 +10,38 @@ export type FooterNavTarget =
   | 'four_player'
   | 'computer'
   | 'tournaments'
+  | 'rankings'
   | 'tutorial'
   | 'puzzles'
   | 'rules'
   | 'faq'
+  | 'about'
   | 'changelog'
   | 'privacy'
   | 'terms'
   | 'fair-play'
   | 'contact'
   | 'report';
+
+const FOOTER_TARGET_HREF: Record<FooterNavTarget, string> = {
+  quick_play: '/',
+  ranked: '/',
+  four_player: '/four-player-arena',
+  computer: '/play-vs-pathbot',
+  tournaments: '/tournaments',
+  rankings: '/rankings',
+  tutorial: '/how-to-play',
+  puzzles: '/puzzles',
+  rules: '/rules',
+  faq: '/faq',
+  about: '/about',
+  changelog: '/changelog',
+  privacy: '/privacy',
+  terms: '/terms',
+  'fair-play': '/fair-play',
+  contact: '/contact',
+  report: '/report',
+};
 
 interface FooterProps {
   serverHealthy: boolean | null;
@@ -47,15 +69,19 @@ export const Footer: React.FC<FooterProps> = ({ serverHealthy, onNavigate }) => 
     : 'bg-slate-400';
 
   const linkBtn = (label: string, target: FooterNavTarget, testId?: string) => (
-    <button
+    <a
       key={target}
-      type="button"
+      href={FOOTER_TARGET_HREF[target]}
       data-testid={testId ?? `footer-link-${target}`}
-      onClick={() => onNavigate(target)}
+      onClick={(e) => {
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+        e.preventDefault();
+        onNavigate(target);
+      }}
       className="block py-0.5 text-left text-xs text-[var(--pc-text-muted)] transition hover:text-[var(--pc-text)]"
     >
       {label}
-    </button>
+    </a>
   );
 
   return (
@@ -70,8 +96,8 @@ export const Footer: React.FC<FooterProps> = ({ serverHealthy, onNavigate }) => 
           <div className="space-y-3 sm:col-span-2 lg:col-span-1">
             <BrandLogo compact={false} showTagline />
             <p className="max-w-xs text-xs leading-relaxed text-[var(--pc-text-muted)]">
-              Competitive path-racing and barricade strategy on a 9×9 board. Play online 1v1,
-              four-player arena, tactical puzzles, and offline against PathBot.
+              Free online barricade and path-racing strategy on a 9×9 board. Play 1v1 multiplayer,
+              four-player arena, tactical puzzles, and offline against PathBot AI.
             </p>
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <a
@@ -108,6 +134,7 @@ export const Footer: React.FC<FooterProps> = ({ serverHealthy, onNavigate }) => 
                 {linkBtn('Four-Player Arena', 'four_player')}
                 {linkBtn('Play vs PathBot', 'computer')}
                 {linkBtn('Tournaments', 'tournaments')}
+                {linkBtn('Rankings', 'rankings')}
               </div>
             </div>
 
@@ -121,6 +148,7 @@ export const Footer: React.FC<FooterProps> = ({ serverHealthy, onNavigate }) => 
                 {linkBtn('Game Rules', 'rules')}
                 {linkBtn('Tactical Puzzles', 'puzzles')}
                 {linkBtn('FAQ', 'faq')}
+                {linkBtn('About PathClash', 'about')}
                 {linkBtn('Changelog', 'changelog')}
               </div>
             </div>
