@@ -1,5 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { motion } from 'framer-motion';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -14,20 +13,22 @@ import {
   Minus,
   MoreHorizontal,
   Move,
-  RotateCcw,
   RotateCw,
   Settings,
-  Sparkles,
+  Trophy,
   Undo2,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
-import { getAllShortestDistances } from '../game-engine';
+import { createInitialState, getAllShortestDistances } from '../game-engine';
 import type { WallAnchor } from '../game-engine/boardGeometry';
+import { FloatingWallGhost } from '../components/FloatingWallGhost';
 import { GameBoard } from '../components/GameBoard';
+import { MatchResultModal, type MatchResultParticipant } from '../components/MatchResultModal';
 import { PlayerCard } from '../components/PlayerCard';
 import { useInventoryWallDrag } from '../hooks/useInventoryWallDrag';
+import type { PlayerProfileDTO, ReplayBundleDTO } from '../services/api';
 import { useGameStore } from '../stores/useGameStore';
 import { PAWN_COLOR_PRESETS, useSettingsStore } from '../stores/useSettingsStore';
 import { BOARD_THEMES } from '../themes/boardThemes';
@@ -35,9 +36,14 @@ import { BOARD_THEMES } from '../themes/boardThemes';
 interface MatchPageProps {
   onBackToLobby: () => void;
   onOpenSettings: () => void;
+  onOpenLocalReplay?: (bundle: ReplayBundleDTO, autoAnalyze?: boolean) => void;
 }
 
-export const MatchPage: React.FC<MatchPageProps> = ({ onBackToLobby, onOpenSettings }) => {
+export const MatchPage: React.FC<MatchPageProps> = ({
+  onBackToLobby,
+  onOpenSettings,
+  onOpenLocalReplay,
+}) => {
   const {
     setup,
     game,
@@ -46,6 +52,8 @@ export const MatchPage: React.FC<MatchPageProps> = ({ onBackToLobby, onOpenSetti
     clocksMs,
     isAIThinking,
     aiMeta,
+    startedAtMs,
+    finishedAtMs,
     errorToast,
     errorNonce,
     setInputMode,
@@ -76,6 +84,9 @@ export const MatchPage: React.FC<MatchPageProps> = ({ onBackToLobby, onOpenSetti
   const [historyOpen, setHistoryOpen] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [confirmResignOpen, setConfirmResignOpen] = useState(false);
+  const [resultModalOpen, setResultModalOpen] = useState(false);
+  const [resultPlayCelebration, setResultPlayCelebration] = useState(false);
+  const autoOpenedFinishRef = useRef<string | null>(null);
 
   const noMotion = reducedMotion || animationIntensity === 'off';
   const theme = BOARD_THEMES[boardTheme];
@@ -154,6 +165,93 @@ export const MatchPage: React.FC<MatchPageProps> = ({ onBackToLobby, onOpenSetti
     return pairs;
   }, [game.moveHistory]);
 
+  const isFinished = game.status === 'finished';
+  const finishKey = `${startedAtMs}:${finishedAtMs ?? ''}`;
+
+  // Automatically open MatchResultModal strictly once per completed local match
+  useEffect(() => {
+    if (!isFinished) {
+      setResultModalOpen(false);
+      setResultPlayCelebration(false);
+      return;
+    }
+    if (autoOpenedFinishRef.current !== finishKey) {
+      autoOpenedFinishRef.current = finishKey;
+      setResultPlayCelebration(true);
+      setResultModalOpen(true);
+    }
+  }, [isFinished, finishKey]);
+
+  const buildLocalReplayBundle = useCallback((): ReplayBundleDTO => {
+    const initialState = createInitialState({
+      boardSize: setup.boardSize,
+      wallsPerPlayer: setup.wallsPerPlayer,
+      playerCount: isFourPlayer ? 4 : 2,
+      playerNames: game.players.map((p) => p.name),
+    });
+    const players: PlayerProfileDTO[] = game.players.map((p, idx) => ({
+      id: idx + 1,
+      username: p.name.toLowerCase().replace(/\s+/g, '_') || `player_${idx + 1}`,
+      display_name: p.name,
+      is_guest: true,
+      avatar_color: seatColors[idx] ?? '#8B5CF6',
+      elo_rating: 1200,
+      peak_rating: 1200,
+      wins: 0,
+      losses: 0,
+      draws: 0,
+    }));
+    return {
+      id: `local-${startedAtMs}`,
+      mode: isFourPlayer ? 'four_player' : 'quick',
+      player_count: game.players.length,
+      status: game.status,
+      board_size: setup.boardSize,
+      walls_per_player: setup.wallsPerPlayer,
+      time_control_sec: setup.timeControl.initialSeconds,
+      increment_sec: setup.timeControl.incrementSeconds,
+      is_public_replay: false,
+      can_toggle_privacy: false,
+      players,
+      winner_seat: game.winnerId,
+      win_reason: game.winReason ?? null,
+      initial_state: initialState,
+      moves: game.moveHistory,
+      total_plies: game.moveHistory.length,
+      created_at: new Date(startedAtMs).toISOString(),
+      finished_at: finishedAtMs ? new Date(finishedAtMs).toISOString() : null,
+    };
+  }, [setup, isFourPlayer, game, seatColors, startedAtMs, finishedAtMs]);
+
+  const resultParticipants: MatchResultParticipant[] = useMemo(
+    () =>
+      game.players.map((pl, idx) => ({
+        seat: idx,
+        name: pl.name,
+        avatarColor: seatColors[idx] ?? '#8B5CF6',
+        wallsUsed: Math.max(0, setup.wallsPerPlayer - pl.wallsRemaining),
+        wallsRemaining: pl.wallsRemaining,
+        wallsTotal: setup.wallsPerPlayer,
+        clockMs: clocksMs[idx],
+        eliminated: Boolean(pl.eliminated),
+        isAI: Boolean(pl.isAI),
+        isViewer: setup.mode === 'computer' && idx === 0,
+      })),
+    [game.players, seatColors, setup.wallsPerPlayer, setup.mode, clocksMs]
+  );
+
+  const durationSec =
+    finishedAtMs !== null && startedAtMs > 0
+      ? Math.max(0, Math.round((finishedAtMs - startedAtMs) / 1000))
+      : null;
+
+  const modeLabel =
+    setup.mode === 'computer'
+      ? `vs PathBot (${setup.aiDifficulty})`
+      : isFourPlayer
+        ? '4-Player Local Arena'
+        : 'Local 2-Player';
+
   const currentPlayer = game.players[game.currentPlayerIndex];
   const canPlaceWall =
     game.status === 'playing' && !isAIThinking && (currentPlayer?.wallsRemaining ?? 0) > 0;
@@ -188,11 +286,9 @@ export const MatchPage: React.FC<MatchPageProps> = ({ onBackToLobby, onOpenSetti
                       : 'bg-[#8B5CF6]'
               }`}
             />
-            <span className="text-[var(--pc-text)]">
-              {game.status === 'finished'
-                ? winner
-                  ? `Victory · ${winner.name}`
-                  : 'Match Drawn'
+            <span data-testid="desktop-turn-status" className="text-[var(--pc-text)]">
+              {isFinished
+                ? 'Match Complete'
                 : isAIThinking
                   ? `${currentPlayer?.name ?? 'PathBot'} thinking…`
                   : isLowTime
@@ -214,8 +310,15 @@ export const MatchPage: React.FC<MatchPageProps> = ({ onBackToLobby, onOpenSetti
             <ArrowLeft className="h-3.5 w-3.5" />
             Lobby
           </button>
-          <span className="text-xs font-semibold text-[var(--pc-text-muted)]">
-            {setup.boardSize}×{setup.boardSize} · {setup.timeControl.label}
+          <span
+            data-testid="mobile-turn-status"
+            className={`text-xs font-semibold ${
+              isFinished ? 'text-emerald-300' : 'text-[var(--pc-text-muted)]'
+            }`}
+          >
+            {isFinished
+              ? 'Match Complete'
+              : `${setup.boardSize}×${setup.boardSize} · ${setup.timeControl.label}`}
           </span>
           <div className="flex items-center gap-1">
             <button
@@ -243,7 +346,7 @@ export const MatchPage: React.FC<MatchPageProps> = ({ onBackToLobby, onOpenSetti
           <div className="grid w-full max-w-[min(640px,100%)] grid-cols-2 gap-1.5 rounded-xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-2.5 lg:hidden">
             <button
               type="button"
-              disabled={game.moveHistory.length === 0}
+              disabled={game.moveHistory.length === 0 || isFinished}
               onClick={() => {
                 undo();
                 setMobileMenuOpen(false);
@@ -360,6 +463,32 @@ export const MatchPage: React.FC<MatchPageProps> = ({ onBackToLobby, onOpenSetti
           </div>
         )}
 
+        {/* Compact Match Complete Banner when modal is dismissed */}
+        {isFinished && !resultModalOpen && (
+          <div
+            data-testid="match-complete-banner"
+            className="flex w-full max-w-[min(680px,100%)] items-center justify-between gap-2 rounded-xl border border-amber-400/35 bg-amber-500/10 px-3.5 py-2"
+          >
+            <div className="flex items-center gap-2 text-xs font-semibold text-amber-200">
+              <Trophy className="h-4 w-4 shrink-0 text-amber-300" />
+              <span>
+                Match Complete{winner ? ` · ${winner.name} wins` : ' · Draw'}
+              </span>
+            </div>
+            <button
+              type="button"
+              data-testid="view-results-btn"
+              onClick={() => {
+                setResultPlayCelebration(false);
+                setResultModalOpen(true);
+              }}
+              className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950 transition hover:bg-amber-400"
+            >
+              View Results
+            </button>
+          </div>
+        )}
+
         {/* Centerpiece Interactive GameBoard */}
         <GameBoard
           game={game}
@@ -369,7 +498,7 @@ export const MatchPage: React.FC<MatchPageProps> = ({ onBackToLobby, onOpenSetti
           onSelectPendingWall={setPendingWall}
           onSetInputMode={setInputMode}
           onUndo={undo}
-          disabled={isAIThinking}
+          disabled={isAIThinking || isFinished}
           rotated={rotated}
           errorNonce={errorNonce}
           highlightShortestPath={showShortestPath || game.status === 'finished'}
@@ -451,12 +580,13 @@ export const MatchPage: React.FC<MatchPageProps> = ({ onBackToLobby, onOpenSetti
             />
           )}
 
-          {/* Clean 3-button primary mobile bar + Rematch/History */}
+          {/* Clean 3-button primary mobile bar + Results/Resign */}
           <div className="grid grid-cols-4 gap-1.5">
             <button
               type="button"
+              disabled={isFinished}
               onClick={() => setInputMode('pawn')}
-              className={`flex flex-col items-center justify-center gap-0.5 rounded-xl border py-2 text-[11px] font-semibold transition ${
+              className={`flex flex-col items-center justify-center gap-0.5 rounded-xl border py-2 text-[11px] font-semibold transition disabled:opacity-40 ${
                 inputMode === 'pawn'
                   ? 'border-[#8B5CF6] bg-[#8B5CF6]/20 text-[var(--pc-text)]'
                   : 'border-[var(--pc-border)] bg-[var(--pc-surface)] text-[var(--pc-text-muted)]'
@@ -493,13 +623,20 @@ export const MatchPage: React.FC<MatchPageProps> = ({ onBackToLobby, onOpenSetti
             </button>
             <button
               type="button"
-              onClick={() => (game.status === 'finished' ? rematch() : setConfirmResignOpen(true))}
+              onClick={() => {
+                if (isFinished) {
+                  setResultPlayCelebration(false);
+                  setResultModalOpen(true);
+                } else {
+                  setConfirmResignOpen(true);
+                }
+              }}
               className="flex flex-col items-center justify-center gap-0.5 rounded-xl border border-[var(--pc-border)] bg-[var(--pc-surface)] py-2 text-[11px] font-semibold text-[var(--pc-text-muted)]"
             >
-              {game.status === 'finished' ? (
+              {isFinished ? (
                 <>
-                  <RotateCcw className="h-4 w-4 text-[#22C55E]" />
-                  Rematch
+                  <Trophy className="h-4 w-4 text-amber-300" />
+                  Results
                 </>
               ) : (
                 <>
@@ -647,37 +784,6 @@ export const MatchPage: React.FC<MatchPageProps> = ({ onBackToLobby, onOpenSetti
             )}
           </div>
 
-          {/* Match Result Card */}
-          {game.status === 'finished' && (
-            <motion.div
-              initial={noMotion ? false : { opacity: 0, scale: 0.96 }}
-              animate={{ opacity: 1, scale: 1 }}
-              transition={{ duration: 0.2 }}
-              className="rounded-xl border border-[#22C55E]/45 bg-[#22C55E]/10 p-3.5"
-            >
-              <div className="flex items-center gap-2 text-sm font-bold text-[#22C55E]">
-                <Sparkles className="h-4 w-4" />
-                {winner ? `${winner.name} wins!` : 'Match Drawn'}
-              </div>
-              <p className="mt-1 text-xs text-[var(--pc-text-muted)]">
-                {game.winReason === 'goal_reached' && 'Reached the opposite goal edge.'}
-                {game.winReason === 'resignation' && 'Victory by resignation.'}
-                {game.winReason === 'timeout' && 'Victory on time.'}
-                {game.winReason === 'draw_agreement' && 'Ended by mutual draw agreement.'}
-                {' · '}
-                {game.ply} plies played.
-              </p>
-              <button
-                type="button"
-                onClick={rematch}
-                className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg bg-[#8B5CF6] px-3 py-2 text-xs font-bold text-white transition hover:bg-[#7C3AED]"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Play Rematch
-              </button>
-            </motion.div>
-          )}
-
           {/* Desktop Input Mode Switcher */}
           <div className="hidden space-y-2 lg:block">
             <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--pc-text-muted)]">
@@ -687,6 +793,7 @@ export const MatchPage: React.FC<MatchPageProps> = ({ onBackToLobby, onOpenSetti
             <div className="grid grid-cols-3 gap-1.5">
               <button
                 type="button"
+                disabled={isFinished}
                 onClick={() => setInputMode('pawn')}
                 className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-xs font-semibold transition ${
                   inputMode === 'pawn'
@@ -794,7 +901,7 @@ export const MatchPage: React.FC<MatchPageProps> = ({ onBackToLobby, onOpenSetti
           <div className="hidden grid-cols-3 gap-2 pt-1 lg:grid">
             <button
               type="button"
-              disabled={game.moveHistory.length === 0}
+              disabled={game.moveHistory.length === 0 || isFinished}
               onClick={undo}
               className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[var(--pc-border)] bg-[var(--pc-elevated)] px-3 py-2 text-xs font-semibold text-[var(--pc-text)] transition hover:border-[var(--pc-border-strong)] disabled:opacity-40"
             >
@@ -819,6 +926,12 @@ export const MatchPage: React.FC<MatchPageProps> = ({ onBackToLobby, onOpenSetti
           </div>
         </aside>
       )}
+
+      {/* Floating pointer-following barricade ghost during inventory drag */}
+      <FloatingWallGhost
+        drag={externalWallDrag}
+        color={seatColors[game.currentPlayerIndex] ?? theme.p1Color}
+      />
 
       {/* Resign Confirmation Dialog */}
       {confirmResignOpen && (
@@ -856,6 +969,49 @@ export const MatchPage: React.FC<MatchPageProps> = ({ onBackToLobby, onOpenSetti
           </div>
         </div>
       )}
+
+      {/* Premium Animated Match Result Modal */}
+      <MatchResultModal
+        open={resultModalOpen && isFinished}
+        playCelebration={resultPlayCelebration}
+        onClose={() => setResultModalOpen(false)}
+        matchKey={`local-${finishKey}`}
+        modeLabel={modeLabel}
+        status="finished"
+        winnerSeat={game.winnerId}
+        winReason={game.winReason ?? null}
+        viewerSeat={setup.mode === 'computer' ? 0 : null}
+        isLocalPassAndPlay={setup.mode === 'local'}
+        isFourPlayer={isFourPlayer}
+        isTimed={hasClock}
+        participants={resultParticipants}
+        totalPlies={game.ply}
+        durationSec={durationSec}
+        onPlayAgain={() => {
+          setResultModalOpen(false);
+          rematch();
+        }}
+        onAnalyzeGame={
+          onOpenLocalReplay && game.moveHistory.length > 0
+            ? () => {
+                setResultModalOpen(false);
+                onOpenLocalReplay(buildLocalReplayBundle(), true);
+              }
+            : undefined
+        }
+        onWatchReplay={
+          onOpenLocalReplay && game.moveHistory.length > 0
+            ? () => {
+                setResultModalOpen(false);
+                onOpenLocalReplay(buildLocalReplayBundle(), false);
+              }
+            : undefined
+        }
+        onBackToLobby={() => {
+          setResultModalOpen(false);
+          onBackToLobby();
+        }}
+      />
     </div>
   );
 };

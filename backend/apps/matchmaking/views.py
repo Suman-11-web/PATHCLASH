@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import logging
 from datetime import timedelta
 
+from django.conf import settings
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
@@ -10,6 +13,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.accounts.views import get_or_create_profile
+from apps.games.models import GameMatch
 from apps.games.services import (
     acquire_sqlite_write_lock,
     create_match_from_players_list,
@@ -17,6 +21,24 @@ from apps.games.services import (
     serialize_match_state,
 )
 from .models import MatchmakingTicket
+
+logger = logging.getLogger("pathclash.matchmaking")
+
+
+def _queue_heartbeat_cutoff():
+    sec = int(getattr(settings, "PATHCLASH_QUEUE_HEARTBEAT_SEC", 20))
+    return timezone.now() - timedelta(seconds=sec)
+
+
+def _active_match_for_user(user) -> GameMatch | None:
+    return (
+        GameMatch.objects.filter(
+            Q(player1=user) | Q(player2=user) | Q(player3=user) | Q(player4=user),
+            status="playing",
+        )
+        .order_by("-updated_at")
+        .first()
+    )
 
 
 def serialize_ticket(ticket: MatchmakingTicket, request_user=None) -> dict:
@@ -66,7 +88,7 @@ class QueueJoinView(APIView):
         except (TypeError, ValueError):
             return Response({"error": "Invalid time control."}, status=status.HTTP_400_BAD_REQUEST)
 
-        stale_cutoff = timezone.now() - timedelta(minutes=3)
+        stale_cutoff = _queue_heartbeat_cutoff()
         blocked_ids = set(
             PlayerBlock.objects.filter(blocker=request.user).values_list("blocked_id", flat=True)
         ) | set(
@@ -76,13 +98,56 @@ class QueueJoinView(APIView):
         def _join() -> MatchmakingTicket:
             with transaction.atomic():
                 acquire_sqlite_write_lock()
-                MatchmakingTicket.objects.filter(
+
+                # Reconcile stale searching tickets whose clients stopped polling
+                stale_cancelled = MatchmakingTicket.objects.filter(
                     status="searching", updated_at__lt=stale_cutoff
                 ).update(status="cancelled")
+                if stale_cancelled:
+                    logger.debug("Cancelled %d stale matchmaking ticket(s).", stale_cancelled)
 
+                # Guard against split-brain: if user is already in an active playing match,
+                # recover that match instead of spawning a second orphaned queue ticket.
+                existing_match = _active_match_for_user(request.user)
+                if existing_match is not None:
+                    MatchmakingTicket.objects.filter(
+                        user=request.user, status="searching"
+                    ).update(status="cancelled")
+                    recovered = MatchmakingTicket.objects.create(
+                        user=request.user,
+                        mode=existing_match.mode if existing_match.mode in ("quick", "ranked", "four_player") else mode,
+                        player_count=existing_match.player_count,
+                        time_control_sec=existing_match.time_control_sec,
+                        increment_sec=existing_match.increment_sec,
+                        rating_snapshot=profile.elo_rating,
+                        status="matched",
+                        matched_match=existing_match,
+                    )
+                    logger.info(
+                        "QueueJoin recovered active match %s for user=%s",
+                        existing_match.id,
+                        request.user.username,
+                    )
+                    return recovered
+
+                # Cancel any previous searching tickets for this user before enqueuing
                 MatchmakingTicket.objects.filter(
                     user=request.user, status="searching"
                 ).update(status="cancelled")
+
+                # Exclude players currently in an active playing match from candidate pool
+                busy_user_ids = set()
+                for p1, p2, p3, p4 in GameMatch.objects.filter(status="playing").values_list(
+                    "player1_id", "player2_id", "player3_id", "player4_id"
+                ):
+                    for uid in (p1, p2, p3, p4):
+                        if uid:
+                            busy_user_ids.add(uid)
+
+                if busy_user_ids:
+                    MatchmakingTicket.objects.filter(
+                        status="searching", user_id__in=busy_user_ids
+                    ).update(status="cancelled")
 
                 candidates = (
                     MatchmakingTicket.objects.select_for_update()
@@ -92,9 +157,10 @@ class QueueJoinView(APIView):
                         player_count=player_count,
                         time_control_sec=time_control_sec,
                         increment_sec=increment_sec,
+                        updated_at__gte=stale_cutoff,
                     )
                     .exclude(user=request.user)
-                    .exclude(user_id__in=blocked_ids)
+                    .exclude(user_id__in=blocked_ids | busy_user_ids)
                     .select_related("user")
                     .order_by("created_at")
                 )
@@ -132,6 +198,11 @@ class QueueJoinView(APIView):
                             ticket.status = "matched"
                             ticket.matched_match = match
                             ticket.save(update_fields=["status", "matched_match", "updated_at"])
+                            logger.info(
+                                "4P match %s created for players=%s",
+                                match.id,
+                                [p.username for p in players],
+                            )
                 else:
                     opponent_ticket = None
                     if mode == "ranked":
@@ -165,6 +236,25 @@ class QueueJoinView(APIView):
                             ticket.status = "matched"
                             ticket.matched_match = match
                             ticket.save(update_fields=["status", "matched_match", "updated_at"])
+                            logger.info(
+                                "2P %s match %s paired: p1=%s (ticket=%s) vs p2=%s (ticket=%s)",
+                                mode,
+                                match.id,
+                                opponent_ticket.user.username,
+                                opponent_ticket.id,
+                                request.user.username,
+                                ticket.id,
+                            )
+
+                if ticket.status == "searching":
+                    logger.debug(
+                        "User=%s enqueued searching ticket=%s mode=%s (%d+%d)",
+                        request.user.username,
+                        ticket.id,
+                        mode,
+                        time_control_sec,
+                        increment_sec,
+                    )
 
                 return ticket
 
@@ -187,6 +277,13 @@ class QueueStatusView(APIView):
 
         if ticket.status == "searching":
             ticket.save(update_fields=["updated_at"])
+        elif ticket.status == "matched" and ticket.matched_match_id:
+            logger.debug(
+                "QueueStatus delivered match=%s to user=%s (ticket=%s)",
+                ticket.matched_match_id,
+                request.user.username,
+                ticket.id,
+            )
 
         return Response({"ticket": serialize_ticket(ticket, request.user)})
 
@@ -199,4 +296,6 @@ class QueueCancelView(APIView):
         updated = MatchmakingTicket.objects.filter(
             id=ticket_id, user=request.user, status="searching"
         ).update(status="cancelled")
+        if updated:
+            logger.debug("Cancelled ticket=%s for user=%s", ticket_id, request.user.username)
         return Response({"cancelled": bool(updated)})

@@ -20,6 +20,7 @@ import {
   validateWallPlacement,
 } from '../game-engine';
 import type { BoardSize, GameState, MoveAction, WallOrientation } from '../game-engine/types';
+import { copyToClipboard } from '../services/debug';
 import { useGameStore } from '../stores/useGameStore';
 
 interface StrategySandboxProps {
@@ -172,8 +173,9 @@ export const StrategySandbox: React.FC<StrategySandboxProps> = ({ onLaunchMatch 
     );
     setImportText(payload);
     setShowJsonPanel(true);
-    navigator.clipboard?.writeText(payload).catch(() => {});
-    setNotice('Position JSON copied to clipboard.');
+    void copyToClipboard(payload).then((ok) => {
+      setNotice(ok ? 'Position JSON copied to clipboard.' : 'Position JSON ready below to copy.');
+    });
   };
 
   const handleImportJson = () => {

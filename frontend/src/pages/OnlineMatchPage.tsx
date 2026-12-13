@@ -1,5 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { motion } from 'framer-motion';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -16,10 +15,9 @@ import {
   MoreHorizontal,
   Move,
   RefreshCw,
-  RotateCcw,
   RotateCw,
   Settings,
-  Sparkles,
+  Trophy,
   Volume2,
   VolumeX,
   Wifi,
@@ -27,9 +25,12 @@ import {
   X,
 } from 'lucide-react';
 import type { WallAnchor } from '../game-engine/boardGeometry';
+import { FloatingWallGhost } from '../components/FloatingWallGhost';
 import { GameBoard } from '../components/GameBoard';
+import { MatchResultModal, type MatchResultParticipant } from '../components/MatchResultModal';
 import { PlayerCard } from '../components/PlayerCard';
 import { useInventoryWallDrag } from '../hooks/useInventoryWallDrag';
+import { copyToClipboard } from '../services/debug';
 import { useOnlineStore } from '../stores/useOnlineStore';
 import { PAWN_COLOR_PRESETS, useSettingsStore } from '../stores/useSettingsStore';
 import { BOARD_THEMES } from '../themes/boardThemes';
@@ -37,13 +38,29 @@ import { BOARD_THEMES } from '../themes/boardThemes';
 interface OnlineMatchPageProps {
   onBackToLobby: () => void;
   onOpenSettings: () => void;
-  onOpenReplay?: (matchId: string) => void;
+  onOpenReplay?: (matchId: string, autoAnalyze?: boolean) => void;
+  onFindNewOpponent?: (
+    mode: 'quick' | 'ranked' | 'four_player',
+    timeSec: number,
+    incSec: number
+  ) => void;
+  onOpenTournamentBracket?: () => void;
 }
+
+const MODE_LABELS: Record<string, string> = {
+  quick: 'Online Casual',
+  ranked: 'Ranked Arena',
+  friend: 'Private Match',
+  four_player: '4-Player Arena',
+  tournament: 'Tournament Match',
+};
 
 export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
   onBackToLobby,
   onOpenSettings,
   onOpenReplay,
+  onFindNewOpponent,
+  onOpenTournamentBracket,
 }) => {
   const {
     match,
@@ -61,6 +78,9 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
     resignOnline,
     sendDrawDecision,
     requestRematch,
+    acceptRematch,
+    declineRematch,
+    cancelRematch,
     leaveMatch,
     setInputMode,
     setPendingWall,
@@ -73,11 +93,8 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
     pawnColorPreset,
     soundEnabled,
     setSoundEnabled,
-    reducedMotion,
-    animationIntensity,
   } = useSettingsStore();
 
-  const noMotion = reducedMotion || animationIntensity === 'off';
   const theme = BOARD_THEMES[boardTheme];
   const seatColors = PAWN_COLOR_PRESETS[pawnColorPreset]?.colors ?? [
     theme.p1Color,
@@ -92,6 +109,11 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [confirmResignOpen, setConfirmResignOpen] = useState(false);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
+
+  // Automatic one-time modal open per completed match (immune to repeated polling)
+  const autoOpenedMatchesRef = useRef<Set<string>>(new Set());
+  const [resultModalOpen, setResultModalOpen] = useState(false);
+  const [modalPlayCelebration, setModalPlayCelebration] = useState(false);
 
   const { externalWallDrag, startWallDrag } = useInventoryWallDrag(
     inputMode === 'wall_H' ? 'H' : inputMode === 'wall_V' ? 'V' : null
@@ -118,22 +140,51 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
     window.history.replaceState({}, '', url.toString());
   }, [match?.id]);
 
-  // Adaptive HTTP Polling based on turn & status
+  // Automatically open MatchResultModal ONCE when authoritative match state becomes terminal
+  useEffect(() => {
+    if (!match) {
+      setResultModalOpen(false);
+      return;
+    }
+    if (match.status === 'playing') {
+      setResultModalOpen(false);
+      return;
+    }
+    if (!autoOpenedMatchesRef.current.has(match.id)) {
+      autoOpenedMatchesRef.current.add(match.id);
+      setConfirmResignOpen(false);
+      setMobileMenuOpen(false);
+      setModalPlayCelebration(true);
+      setResultModalOpen(true);
+    }
+  }, [match?.id, match?.status]);
+
+  // Adaptive HTTP Polling — stop polling completely when finished unless rematch is eligible
   useEffect(() => {
     if (!match) return;
+    const isTerminal = match.status !== 'playing';
+    const shouldPollPostMatch =
+      match.status === 'finished' &&
+      !match.is_spectator &&
+      match.mode !== 'tournament' &&
+      !match.rematch_match_id;
+
+    if (isTerminal && !shouldPollPostMatch) {
+      return;
+    }
+
     const isMyTurn =
       !match.is_spectator &&
       match.status === 'playing' &&
       match.state.currentPlayerIndex === match.viewer_seat;
 
-    const intervalMs =
-      match.status === 'finished'
-        ? 2400
-        : match.is_spectator
-          ? 1500
-          : isMyTurn
-            ? 2000
-            : 900;
+    const intervalMs = isTerminal
+      ? 2400
+      : match.is_spectator
+        ? 1500
+        : isMyTurn
+          ? 2000
+          : 900;
 
     const id = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
@@ -155,13 +206,15 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
   }, [
     match?.id,
     match?.status,
+    match?.mode,
+    match?.rematch_match_id,
     match?.state.currentPlayerIndex,
     match?.viewer_seat,
     match?.is_spectator,
     pollMatch,
   ]);
 
-  // Smooth local clock countdown between server syncs
+  // Smooth local clock countdown between server syncs (strictly frozen when terminal)
   useEffect(() => {
     if (!match || match.status !== 'playing' || match.time_control_sec <= 0) return;
     let last = performance.now();
@@ -193,8 +246,32 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
     return pairs;
   }, [match]);
 
+  const resultParticipants = useMemo<MatchResultParticipant[]>(() => {
+    if (!match) return [];
+    return match.players.map((profile, idx) => {
+      const statePlayer = match.state.players[idx];
+      const wallsRemaining = statePlayer?.wallsRemaining ?? 0;
+      const wallsUsed =
+        match.barricades_used && idx < match.barricades_used.length
+          ? match.barricades_used[idx]
+          : Math.max(0, match.walls_per_player - wallsRemaining);
+      return {
+        seat: idx,
+        name: profile.display_name,
+        avatarColor: profile.avatar_color || seatColors[idx] || '#8B5CF6',
+        wallsUsed,
+        wallsRemaining,
+        wallsTotal: match.walls_per_player,
+        clockMs: clocksMs[idx] ?? 0,
+        eliminated: Boolean(statePlayer?.eliminated),
+        isViewer: match.viewer_seat === idx,
+      };
+    });
+  }, [match, clocksMs, seatColors]);
+
   if (!match) return null;
 
+  const isTerminal = match.status !== 'playing';
   const isFourPlayer = match.player_count === 4 || match.state.players.length === 4;
   const hasClock = match.time_control_sec > 0;
   const rotated = !isFourPlayer && match.viewer_seat === 1;
@@ -203,7 +280,7 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
 
   const isMyTurn =
     !match.is_spectator &&
-    match.status === 'playing' &&
+    !isTerminal &&
     match.state.currentPlayerIndex === match.viewer_seat;
 
   const myPlayer = match.viewer_seat !== null ? match.state.players[match.viewer_seat] : null;
@@ -211,17 +288,28 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
 
   const incomingDrawOffer =
     !match.is_spectator &&
-    match.status === 'playing' &&
+    !isTerminal &&
     match.draw_offered_by_seat !== null &&
     match.draw_offered_by_seat !== match.viewer_seat;
 
   const myDrawOfferSent =
     !match.is_spectator &&
+    !isTerminal &&
     match.draw_offered_by_seat !== null &&
     match.draw_offered_by_seat === match.viewer_seat;
 
   const winnerName =
     match.winner_seat !== null ? match.players[match.winner_seat]?.display_name : null;
+
+  const turnStatusLabel = isTerminal
+    ? 'Match Complete'
+    : reconnecting
+      ? 'Reconnecting…'
+      : match.is_spectator
+        ? `${match.players[match.state.currentPlayerIndex]?.display_name ?? 'Player'}'s Turn`
+        : isMyTurn
+          ? 'Your Turn'
+          : "Opponent's Turn";
 
   const handleBack = () => {
     const url = new URL(window.location.href);
@@ -231,11 +319,18 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
     onBackToLobby();
   };
 
-  const copySpectateLink = () => {
+  const handleReopenResults = () => {
+    setModalPlayCelebration(false);
+    setResultModalOpen(true);
+  };
+
+  const copySpectateLink = async () => {
     const link = `${window.location.origin}/?match=${match.id}`;
-    void navigator.clipboard?.writeText(link);
-    setCopiedLink(true);
-    setTimeout(() => setCopiedLink(false), 1800);
+    const ok = await copyToClipboard(link);
+    if (ok) {
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 1800);
+    }
   };
 
   const toggleFullscreen = () => {
@@ -248,6 +343,18 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
       }
     }
   };
+
+  const canFindNewOpponent =
+    !match.is_spectator &&
+    (match.mode === 'quick' || match.mode === 'ranked' || match.mode === 'four_player') &&
+    Boolean(onFindNewOpponent);
+
+  const rematchPendingFromOther =
+    match.status === 'finished' &&
+    !match.is_spectator &&
+    match.rematch?.status === 'pending' &&
+    match.viewer_seat !== null &&
+    !match.rematch.accepted_seats.includes(match.viewer_seat);
 
   return (
     <div className="mx-auto flex min-h-[calc(100dvh-1rem)] w-full max-w-[1360px] flex-col justify-center gap-3 overflow-x-clip px-2.5 py-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-5 lg:flex-row lg:items-center lg:gap-6 lg:py-4">
@@ -262,13 +369,20 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
           >
             <ArrowLeft className="h-3.5 w-3.5" /> Lobby
           </button>
-          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--pc-text-muted)]">
-            {backendOnline && !reconnecting ? (
+          <span
+            data-testid="mobile-turn-status"
+            className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
+              isTerminal ? 'text-amber-300' : 'text-[var(--pc-text-muted)]'
+            }`}
+          >
+            {isTerminal ? (
+              <Trophy className="h-3.5 w-3.5 text-amber-400" />
+            ) : backendOnline && !reconnecting ? (
               <Wifi className="h-3.5 w-3.5 text-[#22C55E]" />
             ) : (
               <WifiOff className="h-3.5 w-3.5 text-amber-400" />
             )}
-            {reconnecting ? 'Reconnecting…' : isMyTurn ? 'Your Turn' : "Opponent's Turn"}
+            {turnStatusLabel}
           </span>
           <div className="flex items-center gap-1">
             <button
@@ -289,13 +403,43 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
           </div>
         </div>
 
+        {/* Compact Match Complete Banner (shown whenever modal is dismissed) */}
+        {isTerminal && !resultModalOpen && (
+          <div
+            data-testid="match-complete-banner"
+            className="flex w-full max-w-[min(680px,100%)] items-center justify-between gap-2 rounded-xl border border-amber-400/40 bg-amber-500/12 px-3.5 py-2 text-xs font-semibold text-amber-100"
+          >
+            <span className="flex items-center gap-2 truncate">
+              <Trophy className="h-4 w-4 shrink-0 text-amber-300" />
+              <span className="truncate">
+                Match Complete
+                {match.status === 'finished'
+                  ? winnerName
+                    ? ` · ${winnerName} won`
+                    : ' · Draw'
+                  : match.status === 'cancelled'
+                    ? ' · Cancelled'
+                    : ' · Abandoned'}
+              </span>
+            </span>
+            <button
+              type="button"
+              data-testid="view-results-btn"
+              onClick={handleReopenResults}
+              className="shrink-0 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-bold text-slate-950 transition hover:bg-amber-300"
+            >
+              View Results
+            </button>
+          </div>
+        )}
+
         {/* Mobile Options Drawer */}
         {mobileMenuOpen && (
           <div className="grid w-full max-w-[min(640px,100%)] grid-cols-2 gap-1.5 rounded-xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-2.5 lg:hidden">
             {!match.is_spectator && (
               <button
                 type="button"
-                disabled={match.status !== 'playing' || myDrawOfferSent}
+                disabled={isTerminal || myDrawOfferSent}
                 onClick={() => {
                   void sendDrawDecision('offer');
                   setMobileMenuOpen(false);
@@ -328,7 +472,7 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
             {!match.is_spectator && (
               <button
                 type="button"
-                disabled={match.status !== 'playing'}
+                disabled={isTerminal}
                 onClick={() => {
                   setMobileMenuOpen(false);
                   setConfirmResignOpen(true);
@@ -341,8 +485,8 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
           </div>
         )}
 
-        {/* Reconnecting indicator (preserves active match cleanly during network blips) */}
-        {reconnecting && (
+        {/* Reconnecting indicator */}
+        {reconnecting && !isTerminal && (
           <div
             data-testid="online-reconnecting-banner"
             className="flex w-full max-w-[min(680px,100%)] items-center justify-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-200"
@@ -356,7 +500,7 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
         {match.is_spectator && (
           <div className="flex w-full max-w-[min(680px,100%)] items-center justify-between rounded-xl border border-[#22D3EE]/35 bg-[#22D3EE]/10 px-3.5 py-2 text-xs font-semibold text-[#22D3EE]">
             <span className="flex items-center gap-2">
-              <Eye className="h-4 w-4" /> Spectating Live Match
+              <Eye className="h-4 w-4" /> {isTerminal ? 'Match Complete (Spectator)' : 'Spectating Live Match'}
             </span>
             {(match.spectator_count ?? 0) > 0 && (
               <span className="font-mono-num text-[11px]">{match.spectator_count} watching</span>
@@ -364,26 +508,32 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
           </div>
         )}
 
-        {/* Incoming Rematch Request Banner */}
-        {match.status === 'finished' &&
-          !match.is_spectator &&
-          match.rematch_requested_by_seat !== null &&
-          match.rematch_requested_by_seat !== match.viewer_seat && (
-            <div className="flex w-full max-w-[min(680px,100%)] items-center justify-between gap-2 rounded-xl border border-[#8B5CF6]/45 bg-[#8B5CF6]/15 px-3.5 py-2 text-xs font-semibold text-[var(--pc-text)]">
-              <span>Opponent requested a rematch!</span>
+        {/* Incoming Rematch Request Banner (visible when modal dismissed) */}
+        {rematchPendingFromOther && !resultModalOpen && (
+          <div className="flex w-full max-w-[min(680px,100%)] items-center justify-between gap-2 rounded-xl border border-[#8B5CF6]/45 bg-[#8B5CF6]/15 px-3.5 py-2 text-xs font-semibold text-[var(--pc-text)]">
+            <span>Opponent requested a rematch!</span>
+            <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => void requestRematch()}
+                onClick={() => void declineRematch()}
+                className="rounded-lg border border-[var(--pc-border)] bg-[var(--pc-surface)] px-2.5 py-1 text-xs font-semibold text-[var(--pc-text-muted)]"
+              >
+                Decline
+              </button>
+              <button
+                type="button"
+                onClick={() => void acceptRematch()}
                 className="rounded-lg bg-[#8B5CF6] px-3 py-1 text-xs font-bold text-white hover:bg-[#7C3AED]"
               >
-                Accept Rematch
+                Accept
               </button>
             </div>
-          )}
+          </div>
+        )}
 
         {/* Low Time Warning Banner */}
         {hasClock &&
-          match.status === 'playing' &&
+          !isTerminal &&
           match.state.ply > 0 &&
           (clocksMs[match.state.currentPlayerIndex] ?? 0) > 0 &&
           (clocksMs[match.state.currentPlayerIndex] ?? 0) <= 30_000 && (
@@ -426,8 +576,8 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
                   name: match.players[idx]?.display_name ?? pl.name,
                 }}
                 maxWalls={match.walls_per_player}
-                isActive={match.status === 'playing' && match.state.currentPlayerIndex === idx}
-                isWinner={match.winner_seat === idx}
+                isActive={!isTerminal && match.state.currentPlayerIndex === idx}
+                isWinner={match.status === 'finished' && match.winner_seat === idx}
                 clockMs={clocksMs[idx] ?? 0}
                 hasClock={hasClock}
                 color={seatColors[idx] ?? theme.p1Color}
@@ -445,8 +595,8 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
                 name: match.players[topSeat]?.display_name ?? match.state.players[topSeat].name,
               }}
               maxWalls={match.walls_per_player}
-              isActive={match.status === 'playing' && match.state.currentPlayerIndex === topSeat}
-              isWinner={match.winner_seat === topSeat}
+              isActive={!isTerminal && match.state.currentPlayerIndex === topSeat}
+              isWinner={match.status === 'finished' && match.winner_seat === topSeat}
               clockMs={clocksMs[topSeat] ?? 0}
               hasClock={hasClock}
               color={seatColors[topSeat] ?? theme.p1Color}
@@ -479,7 +629,8 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
           onMove={(action) => void submitOnlineMove(action)}
           onSelectPendingWall={setPendingWall}
           onSetInputMode={setInputMode}
-          disabled={!isMyTurn || submitting}
+          disabled={!isMyTurn || submitting || isTerminal}
+          isSubmitting={submitting}
           rotated={rotated}
           errorNonce={errorNonce}
           externalWallDrag={externalWallDrag}
@@ -492,7 +643,7 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
         />
 
         {/* Staged Wall Confirmation Bar */}
-        {pendingWall && isMyTurn && (
+        {pendingWall && isMyTurn && !isTerminal && (
           <div
             data-testid="wall-confirm-bar"
             className="flex w-full max-w-[min(680px,100%)] flex-wrap items-center justify-between gap-2 rounded-xl border border-[#8B5CF6]/50 bg-[#8B5CF6]/15 px-3 py-2"
@@ -543,8 +694,8 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
                 name: match.players[bottomSeat]?.display_name ?? match.state.players[bottomSeat].name,
               }}
               maxWalls={match.walls_per_player}
-              isActive={match.status === 'playing' && match.state.currentPlayerIndex === bottomSeat}
-              isWinner={match.winner_seat === bottomSeat}
+              isActive={!isTerminal && match.state.currentPlayerIndex === bottomSeat}
+              isWinner={match.status === 'finished' && match.winner_seat === bottomSeat}
               clockMs={clocksMs[bottomSeat] ?? 0}
               hasClock={hasClock}
               color={seatColors[bottomSeat] ?? theme.p1Color}
@@ -558,9 +709,10 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
             <div className="grid grid-cols-4 gap-1.5">
               <button
                 type="button"
+                disabled={isTerminal || !isMyTurn}
                 onClick={() => setInputMode('pawn')}
-                className={`flex flex-col items-center justify-center gap-0.5 rounded-xl border py-2 text-[11px] font-semibold ${
-                  inputMode === 'pawn'
+                className={`flex flex-col items-center justify-center gap-0.5 rounded-xl border py-2 text-[11px] font-semibold disabled:opacity-40 ${
+                  inputMode === 'pawn' && !isTerminal
                     ? 'border-[#8B5CF6] bg-[#8B5CF6]/20 text-[var(--pc-text)]'
                     : 'border-[var(--pc-border)] bg-[var(--pc-surface)] text-[var(--pc-text-muted)]'
                 }`}
@@ -572,7 +724,7 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
                 disabled={!canPlaceWall}
                 onClick={() => setInputMode(inputMode === 'wall_H' ? 'pawn' : 'wall_H')}
                 className={`flex flex-col items-center justify-center gap-0.5 rounded-xl border py-2 text-[11px] font-semibold disabled:opacity-40 ${
-                  inputMode === 'wall_H'
+                  inputMode === 'wall_H' && !isTerminal
                     ? 'border-[#22D3EE] bg-[#22D3EE]/20 text-[var(--pc-text)]'
                     : 'border-[var(--pc-border)] bg-[var(--pc-surface)] text-[var(--pc-text-muted)]'
                 }`}
@@ -584,7 +736,7 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
                 disabled={!canPlaceWall}
                 onClick={() => setInputMode(inputMode === 'wall_V' ? 'pawn' : 'wall_V')}
                 className={`flex flex-col items-center justify-center gap-0.5 rounded-xl border py-2 text-[11px] font-semibold disabled:opacity-40 ${
-                  inputMode === 'wall_V'
+                  inputMode === 'wall_V' && !isTerminal
                     ? 'border-[#22D3EE] bg-[#22D3EE]/20 text-[var(--pc-text)]'
                     : 'border-[var(--pc-border)] bg-[var(--pc-surface)] text-[var(--pc-text-muted)]'
                 }`}
@@ -593,14 +745,12 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() =>
-                  match.status === 'finished' ? void requestRematch() : setConfirmResignOpen(true)
-                }
+                onClick={() => (isTerminal ? handleReopenResults() : setConfirmResignOpen(true))}
                 className="flex flex-col items-center justify-center gap-0.5 rounded-xl border border-[var(--pc-border)] bg-[var(--pc-surface)] py-2 text-[11px] font-semibold text-[var(--pc-text-muted)]"
               >
-                {match.status === 'finished' ? (
+                {isTerminal ? (
                   <>
-                    <RotateCcw className="h-4 w-4 text-[#22C55E]" /> Rematch
+                    <Trophy className="h-4 w-4 text-amber-400" /> Results
                   </>
                 ) : (
                   <>
@@ -637,16 +787,18 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
               <button
                 type="button"
                 onClick={() => setShowDiagnostics((d) => !d)}
-                title={backendOnline ? 'Connected (click for diagnostics)' : 'Reconnecting'}
+                title={isTerminal ? 'Match Complete' : backendOnline ? 'Connected (click for diagnostics)' : 'Reconnecting'}
                 data-testid="online-sync-badge"
                 className="inline-flex items-center gap-1 rounded-full border border-[var(--pc-border)] bg-[var(--pc-bg)]/60 px-2 py-0.5 text-[10px] font-semibold text-[var(--pc-text-muted)] hover:text-[var(--pc-text)]"
               >
-                {backendOnline && !reconnecting ? (
+                {isTerminal ? (
+                  <Trophy className="h-3 w-3 text-amber-400" />
+                ) : backendOnline && !reconnecting ? (
                   <Wifi className="h-3 w-3 text-[#22C55E]" />
                 ) : (
                   <WifiOff className="h-3 w-3 text-amber-400" />
                 )}
-                <span>{reconnecting ? 'Reconnecting' : 'Live'}</span>
+                <span>{isTerminal ? 'Match Complete' : reconnecting ? 'Reconnecting' : 'Live'}</span>
                 <span className={showDiagnostics ? 'font-mono-num' : 'sr-only'}>
                   v{match.state_version}
                 </span>
@@ -697,8 +849,8 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
                       : pl.name,
                   }}
                   maxWalls={match.walls_per_player}
-                  isActive={match.status === 'playing' && match.state.currentPlayerIndex === idx}
-                  isWinner={match.winner_seat === idx}
+                  isActive={!isTerminal && match.state.currentPlayerIndex === idx}
+                  isWinner={match.status === 'finished' && match.winner_seat === idx}
                   clockMs={clocksMs[idx] ?? 0}
                   hasClock={hasClock}
                   color={seatColors[idx] ?? theme.p1Color}
@@ -715,8 +867,8 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
                     name: `${match.players[topSeat].display_name} (${match.players[topSeat].elo_rating})`,
                   }}
                   maxWalls={match.walls_per_player}
-                  isActive={match.status === 'playing' && match.state.currentPlayerIndex === topSeat}
-                  isWinner={match.winner_seat === topSeat}
+                  isActive={!isTerminal && match.state.currentPlayerIndex === topSeat}
+                  isWinner={match.status === 'finished' && match.winner_seat === topSeat}
                   clockMs={clocksMs[topSeat] ?? 0}
                   hasClock={hasClock}
                   color={seatColors[topSeat] ?? theme.p1Color}
@@ -727,8 +879,8 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
                     name: `${match.players[bottomSeat].display_name} (${match.players[bottomSeat].elo_rating})`,
                   }}
                   maxWalls={match.walls_per_player}
-                  isActive={match.status === 'playing' && match.state.currentPlayerIndex === bottomSeat}
-                  isWinner={match.winner_seat === bottomSeat}
+                  isActive={!isTerminal && match.state.currentPlayerIndex === bottomSeat}
+                  isWinner={match.status === 'finished' && match.winner_seat === bottomSeat}
                   clockMs={clocksMs[bottomSeat] ?? 0}
                   hasClock={hasClock}
                   color={seatColors[bottomSeat] ?? theme.p1Color}
@@ -739,72 +891,33 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
             )}
           </div>
 
-          {/* Result Card */}
-          {match.status === 'finished' && (
-            <motion.div
-              data-testid="online-match-result"
-              initial={noMotion ? false : { opacity: 0, scale: 0.96 }}
-              animate={{ opacity: 1, scale: 1 }}
-              transition={{ duration: 0.2 }}
-              className="rounded-xl border border-[#22C55E]/45 bg-[#22C55E]/10 p-3.5"
+          {/* Compact Desktop Sidebar Reopen Action when completed */}
+          {isTerminal && (
+            <button
+              type="button"
+              onClick={handleReopenResults}
+              className="hidden w-full items-center justify-center gap-2 rounded-xl border border-amber-400/40 bg-amber-500/15 px-3 py-2.5 text-xs font-bold text-amber-200 transition hover:bg-amber-500/25 lg:flex"
             >
-              <div className="flex items-center gap-2 text-sm font-bold text-[#22C55E]">
-                <Sparkles className="h-4 w-4" />
-                {winnerName ? `${winnerName} wins!` : 'Match Drawn'}
-              </div>
-              <p className="mt-1 text-xs text-[var(--pc-text-muted)]">
-                {match.win_reason === 'goal_reached' && 'Reached the opposite goal edge.'}
-                {match.win_reason === 'resignation' && 'Victory by resignation.'}
-                {match.win_reason === 'timeout' && 'Victory on time.'}
-                {match.win_reason === 'draw_agreement' && 'Ended by mutual draw agreement.'}
-                {' · '}
-                {match.state.ply} plies played.
-              </p>
-              <div className="mt-3 flex flex-col gap-2">
-                {!match.is_spectator && (
-                  <button
-                    type="button"
-                    data-testid="online-rematch-btn"
-                    onClick={() => void requestRematch()}
-                    className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#8B5CF6] px-3 py-2 text-xs font-bold text-white hover:bg-[#7C3AED]"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    {match.rematch_requested_by_seat === match.viewer_seat
-                      ? 'Waiting for opponent…'
-                      : match.rematch_requested_by_seat !== null
-                        ? 'Accept Rematch'
-                        : 'Request Rematch'}
-                  </button>
-                )}
-                {onOpenReplay && (
-                  <button
-                    type="button"
-                    data-testid="online-open-replay-btn"
-                    onClick={() => onOpenReplay(match.id)}
-                    className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#22D3EE]/40 bg-[#22D3EE]/10 px-3 py-2 text-xs font-bold text-[#22D3EE] hover:bg-[#22D3EE]/20"
-                  >
-                    <Sparkles className="h-3.5 w-3.5" />
-                    Analyze in Replay Studio
-                  </button>
-                )}
-              </div>
-            </motion.div>
+              <Trophy className="h-4 w-4 text-amber-300" /> View Match Results
+            </button>
           )}
 
           {/* Desktop Input Mode Switcher */}
           {!match.is_spectator && (
             <div className="hidden space-y-2 lg:block">
               <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--pc-text-muted)]">
-                <span>{isMyTurn ? 'Your Turn' : "Opponent's Turn"}</span>
-                <span className="font-normal normal-case">H / V / R · Drag pawn or wall</span>
+                <span data-testid="desktop-turn-status">{turnStatusLabel}</span>
+                <span className="font-normal normal-case">
+                  {isTerminal ? 'Board locked' : 'H / V / R · Drag pawn or wall'}
+                </span>
               </div>
               <div className="grid grid-cols-3 gap-1.5">
                 <button
                   type="button"
-                  disabled={!isMyTurn}
+                  disabled={!isMyTurn || isTerminal}
                   onClick={() => setInputMode('pawn')}
                   className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-xs font-semibold disabled:opacity-40 ${
-                    inputMode === 'pawn'
+                    inputMode === 'pawn' && !isTerminal
                       ? 'border-[#8B5CF6] bg-[#8B5CF6]/20 text-[var(--pc-text)]'
                       : 'border-[var(--pc-border)] bg-[var(--pc-elevated)]/60 text-[var(--pc-text-muted)]'
                   }`}
@@ -816,7 +929,7 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
                   disabled={!canPlaceWall}
                   onClick={() => setInputMode(inputMode === 'wall_H' ? 'pawn' : 'wall_H')}
                   className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-xs font-semibold disabled:opacity-40 ${
-                    inputMode === 'wall_H'
+                    inputMode === 'wall_H' && !isTerminal
                       ? 'border-[#22D3EE] bg-[#22D3EE]/20 text-[var(--pc-text)]'
                       : 'border-[var(--pc-border)] bg-[var(--pc-elevated)]/60 text-[var(--pc-text-muted)]'
                   }`}
@@ -828,7 +941,7 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
                   disabled={!canPlaceWall}
                   onClick={() => setInputMode(inputMode === 'wall_V' ? 'pawn' : 'wall_V')}
                   className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-xs font-semibold disabled:opacity-40 ${
-                    inputMode === 'wall_V'
+                    inputMode === 'wall_V' && !isTerminal
                       ? 'border-[#22D3EE] bg-[#22D3EE]/20 text-[var(--pc-text)]'
                       : 'border-[var(--pc-border)] bg-[var(--pc-elevated)]/60 text-[var(--pc-text-muted)]'
                   }`}
@@ -839,7 +952,7 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
             </div>
           )}
 
-          {/* Collapsible Move History (User-friendly label) */}
+          {/* Collapsible Move History */}
           <div className="flex flex-col">
             <button
               type="button"
@@ -881,7 +994,7 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
             <div className="hidden grid-cols-2 gap-2 pt-1 lg:grid">
               <button
                 type="button"
-                disabled={match.status !== 'playing' || myDrawOfferSent}
+                disabled={isTerminal || myDrawOfferSent}
                 onClick={() => void sendDrawDecision('offer')}
                 className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[var(--pc-border)] bg-[var(--pc-elevated)] px-3 py-2 text-xs font-semibold text-[var(--pc-text)] hover:border-[var(--pc-border-strong)] disabled:opacity-40"
               >
@@ -891,7 +1004,7 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
               <button
                 type="button"
                 data-testid="online-resign-btn"
-                disabled={match.status !== 'playing'}
+                disabled={isTerminal}
                 onClick={() => setConfirmResignOpen(true)}
                 className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs font-semibold text-red-300 hover:bg-red-500/20 disabled:opacity-40"
               >
@@ -902,8 +1015,86 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
         </aside>
       )}
 
+      {/* Floating pointer-following barricade ghost during inventory drag */}
+      <FloatingWallGhost
+        drag={externalWallDrag}
+        color={seatColors[match.state.currentPlayerIndex] ?? theme.p1Color}
+      />
+
+      {/* Premium Animated Match Result Modal */}
+      {isTerminal && (
+        <MatchResultModal
+          open={resultModalOpen}
+          playCelebration={modalPlayCelebration}
+          onClose={() => setResultModalOpen(false)}
+          matchKey={match.id}
+          modeLabel={MODE_LABELS[match.mode] ?? 'Online Match'}
+          status={match.status === 'cancelled' ? 'cancelled' : match.status === 'abandoned' ? 'abandoned' : 'finished'}
+          winnerSeat={match.winner_seat}
+          winReason={match.win_reason}
+          viewerSeat={match.viewer_seat}
+          isSpectator={match.is_spectator}
+          isFourPlayer={isFourPlayer}
+          isTimed={hasClock}
+          participants={resultParticipants}
+          totalPlies={match.state.ply}
+          durationSec={match.duration_sec ?? null}
+          ratingChanges={match.rating_changes ?? null}
+          unlockedAchievements={match.unlocked_achievements ?? []}
+          tournamentContext={match.tournament_context ?? null}
+          rematch={match.rematch ?? null}
+          replayMatchId={match.id}
+          isPublicReplay={Boolean(match.is_public_replay)}
+          onRequestRematch={() => void requestRematch('request')}
+          onAcceptRematch={() => void acceptRematch()}
+          onDeclineRematch={() => void declineRematch()}
+          onCancelRematch={() => void cancelRematch()}
+          onAnalyzeGame={
+            onOpenReplay && match.status === 'finished'
+              ? () => {
+                  setResultModalOpen(false);
+                  onOpenReplay(match.id, true);
+                }
+              : undefined
+          }
+          onWatchReplay={
+            onOpenReplay && match.status === 'finished'
+              ? () => {
+                  setResultModalOpen(false);
+                  onOpenReplay(match.id, false);
+                }
+              : undefined
+          }
+          onFindNewOpponent={
+            canFindNewOpponent && onFindNewOpponent
+              ? () => {
+                  setResultModalOpen(false);
+                  const mode = match.mode as 'quick' | 'ranked' | 'four_player';
+                  const tc = match.time_control_sec || 300;
+                  const inc = match.increment_sec || 3;
+                  leaveMatch();
+                  onFindNewOpponent(mode, tc, inc);
+                }
+              : undefined
+          }
+          onOpenTournamentBracket={
+            match.tournament_context && onOpenTournamentBracket
+              ? () => {
+                  setResultModalOpen(false);
+                  leaveMatch();
+                  onOpenTournamentBracket();
+                }
+              : undefined
+          }
+          onBackToLobby={() => {
+            setResultModalOpen(false);
+            handleBack();
+          }}
+        />
+      )}
+
       {/* Resign Confirmation Dialog */}
-      {confirmResignOpen && (
+      {confirmResignOpen && !isTerminal && (
         <div
           role="dialog"
           aria-modal="true"

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 import random
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple, TypeVar
@@ -11,14 +11,16 @@ from django.db import IntegrityError, OperationalError, connection, transaction
 from django.utils import timezone
 
 from apps.accounts.achievements import evaluate_match_achievements
-from apps.accounts.models import PlayerProfile, RatingHistory
+from apps.accounts.models import PlayerAchievement, PlayerProfile, RatingHistory
 from apps.accounts.views import get_or_create_profile, serialize_profile
 from .engine import GameState, PlayerState, Position, Wall, apply_move, eliminate_player
-from .models import GameMatch, GameMove, GameRoom
+from .models import GameMatch, GameMove, GameRoom, MatchRematchRequest
 
 T = TypeVar("T")
 
 PLAYER_COLORS = ["#8B5CF6", "#22D3EE", "#F59E0B", "#EC4899"]
+REMATCH_TIMEOUT_SEC = 60
+OPPONENT_OFFLINE_GRACE_SEC = 120
 
 
 def run_with_sqlite_retry(fn: Callable[[], T], max_attempts: int = 8) -> T:
@@ -387,6 +389,141 @@ def finalize_timeout_if_needed(match: GameMatch) -> bool:
     return True
 
 
+def reconcile_rematch_expiry(match: GameMatch) -> bool:
+    """Marks any expired pending rematch request as expired and bumps match state_version."""
+    now = timezone.now()
+    expired = list(
+        MatchRematchRequest.objects.filter(
+            match=match, status="pending", expires_at__lte=now
+        )
+    )
+    if not expired:
+        return False
+    for req in expired:
+        req.status = "expired"
+        req.save(update_fields=["status", "updated_at"])
+    if match.rematch_requested_by_id is not None and not match.rematch_match_id:
+        match.rematch_requested_by = None
+        match.state_version += 1
+        match.save(update_fields=["rematch_requested_by", "state_version", "updated_at"])
+    return True
+
+
+def _serialize_rematch_state(
+    match: GameMatch,
+    seat_by_uid: Dict[int, int],
+    player_profiles: List[PlayerProfile],
+    viewer_seat: Optional[int],
+) -> Dict[str, Any]:
+    now = timezone.now()
+    latest = match.rematch_requests.order_by("-created_at").first()
+    can_request = (
+        match.status == "finished"
+        and match.mode != "tournament"
+        and match.rematch_match_id is None
+        and viewer_seat is not None
+    )
+    offline_cutoff = now - timedelta(seconds=OPPONENT_OFFLINE_GRACE_SEC)
+    opponent_disconnected = False
+    if viewer_seat is not None:
+        for idx, prof in enumerate(player_profiles):
+            if idx != viewer_seat and prof.last_seen and prof.last_seen < offline_cutoff:
+                opponent_disconnected = True
+                break
+
+    required_seats = list(range(len(player_profiles)))
+    if latest is None:
+        return {
+            "id": None,
+            "status": "accepted" if match.rematch_match_id else "none",
+            "requested_by_seat": seat_by_uid.get(match.rematch_requested_by_id),
+            "accepted_seats": (
+                required_seats
+                if match.rematch_match_id
+                else (
+                    [seat_by_uid[match.rematch_requested_by_id]]
+                    if match.rematch_requested_by_id in seat_by_uid
+                    else []
+                )
+            ),
+            "required_seats": required_seats,
+            "declined_by_seat": None,
+            "expires_at": None,
+            "timeout_sec": REMATCH_TIMEOUT_SEC,
+            "resulting_match_id": str(match.rematch_match_id) if match.rematch_match_id else None,
+            "can_request": can_request,
+            "opponent_disconnected": opponent_disconnected,
+        }
+
+    accepted_seats = [
+        seat_by_uid[uid] for uid in (latest.accepted_user_ids or []) if uid in seat_by_uid
+    ]
+    effective_status = latest.status
+    if effective_status == "pending" and latest.expires_at <= now:
+        effective_status = "expired"
+
+    return {
+        "id": str(latest.id),
+        "status": effective_status,
+        "requested_by_seat": seat_by_uid.get(latest.requested_by_id),
+        "accepted_seats": accepted_seats,
+        "required_seats": required_seats,
+        "declined_by_seat": seat_by_uid.get(latest.declined_by_id),
+        "expires_at": latest.expires_at.isoformat() if latest.expires_at else None,
+        "timeout_sec": REMATCH_TIMEOUT_SEC,
+        "resulting_match_id": (
+            str(latest.resulting_match_id)
+            if latest.resulting_match_id
+            else (str(match.rematch_match_id) if match.rematch_match_id else None)
+        ),
+        "can_request": can_request and effective_status != "pending",
+        "opponent_disconnected": opponent_disconnected,
+    }
+
+
+def _serialize_tournament_context(match: GameMatch, request_user=None) -> Optional[Dict[str, Any]]:
+    if match.mode != "tournament":
+        return None
+    try:
+        from apps.tournaments.models import TournamentMatch
+
+        tm = (
+            TournamentMatch.objects.select_related("tournament", "tournament__winner", "winner")
+            .filter(game_match=match)
+            .first()
+        )
+    except Exception:
+        return None
+    if tm is None:
+        return None
+
+    tournament = tm.tournament
+    viewer_outcome: Optional[str] = None
+    if match.status == "finished" and request_user and request_user.is_authenticated:
+        if tournament.status == "finished" and tournament.winner_id == request_user.id:
+            viewer_outcome = "champion"
+        elif tm.winner_id == request_user.id:
+            viewer_outcome = "advanced" if tournament.format == "single_elimination" else "won_round"
+        elif tm.winner_id is not None and request_user.id in (tm.player1_id, tm.player2_id):
+            viewer_outcome = "eliminated" if tournament.format == "single_elimination" else "lost_round"
+        elif request_user.id in (tm.player1_id, tm.player2_id):
+            viewer_outcome = "completed"
+
+    champion_name: Optional[str] = None
+    if tournament.winner:
+        champion_name = get_or_create_profile(tournament.winner).display_name
+
+    return {
+        "tournament_id": str(tournament.id),
+        "tournament_title": tournament.title,
+        "round_number": tm.round_number,
+        "format": tournament.format,
+        "tournament_status": tournament.status,
+        "viewer_outcome": viewer_outcome,
+        "champion_name": champion_name,
+    }
+
+
 def serialize_match_state(match: GameMatch, request_user=None) -> Dict[str, Any]:
     clocks, _ = compute_live_clocks(match)
     players = match.get_players()
@@ -405,11 +542,66 @@ def serialize_match_state(match: GameMatch, request_user=None) -> Dict[str, Any]
     state = dict(match.state_json)
     state["moveHistory"] = moves
 
-    profiles = [serialize_profile(get_or_create_profile(u)) for u in players]
+    profile_objs = [get_or_create_profile(u) for u in players]
+    profiles = [serialize_profile(p) for p in profile_objs]
 
     viewer_seat: Optional[int] = None
     if request_user and request_user.is_authenticated:
         viewer_seat = seat_by_uid.get(request_user.id)
+
+    duration_sec: Optional[int] = None
+    if match.finished_at and match.created_at:
+        duration_sec = max(0, int((match.finished_at - match.created_at).total_seconds()))
+
+    state_players = state.get("players", [])
+    barricades_used = [
+        max(0, match.walls_per_player - int(state_players[idx].get("wallsRemaining", match.walls_per_player)))
+        if idx < len(state_players)
+        else 0
+        for idx in range(len(players))
+    ]
+
+    rating_changes: Optional[Dict[str, Dict[str, int]]] = None
+    if match.status == "finished" and match.mode == "ranked":
+        rh_rows = RatingHistory.objects.filter(match_id=match.id).select_related("player")
+        changes_map: Dict[str, Dict[str, int]] = {}
+        for row in rh_rows:
+            seat = seat_by_uid.get(row.player.user_id)
+            if seat is not None:
+                changes_map[str(seat)] = {
+                    "rating_before": row.rating_before,
+                    "rating_after": row.rating_after,
+                    "delta": row.delta,
+                }
+        if changes_map:
+            rating_changes = changes_map
+
+    unlocked_achievements: List[Dict[str, str]] = []
+    if match.status == "finished" and viewer_seat is not None and match.finished_at:
+        viewer_profile = profile_objs[viewer_seat]
+        window_start = match.created_at
+        window_end = match.finished_at + timedelta(seconds=15)
+        unlocked_qs = (
+            PlayerAchievement.objects.filter(
+                player=viewer_profile,
+                unlocked_at__gte=window_start,
+                unlocked_at__lte=window_end,
+            )
+            .select_related("achievement")
+            .order_by("unlocked_at")
+        )
+        unlocked_achievements = [
+            {
+                "code": ua.achievement.code,
+                "title": ua.achievement.title,
+                "description": ua.achievement.description,
+                "icon": ua.achievement.icon,
+            }
+            for ua in unlocked_qs
+        ]
+
+    rematch_info = _serialize_rematch_state(match, seat_by_uid, profile_objs, viewer_seat)
+    tournament_ctx = _serialize_tournament_context(match, request_user)
 
     return {
         "id": str(match.id),
@@ -428,12 +620,19 @@ def serialize_match_state(match: GameMatch, request_user=None) -> Dict[str, Any]
         "viewer_seat": viewer_seat,
         "is_spectator": viewer_seat is None,
         "draw_offered_by_seat": seat_by_uid.get(match.draw_offered_by_id),
-        "rematch_requested_by_seat": seat_by_uid.get(match.rematch_requested_by_id),
-        "rematch_match_id": str(match.rematch_match_id) if match.rematch_match_id else None,
+        "rematch_requested_by_seat": rematch_info["requested_by_seat"] if rematch_info["status"] == "pending" else None,
+        "rematch_match_id": rematch_info["resulting_match_id"],
+        "rematch": rematch_info,
         "winner_seat": seat_by_uid.get(match.winner_id),
         "win_reason": match.win_reason,
         "is_public_replay": match.is_public_replay,
+        "barricades_used": barricades_used,
+        "rating_changes": rating_changes,
+        "unlocked_achievements": unlocked_achievements,
+        "tournament_context": tournament_ctx,
         "created_at": match.created_at.isoformat(),
+        "finished_at": match.finished_at.isoformat() if match.finished_at else None,
+        "duration_sec": duration_sec,
     }
 
 
@@ -499,8 +698,15 @@ def apply_authoritative_move(
     user,
     action: Dict[str, Any],
     expected_version: Optional[int] = None,
+    client_action_id: Optional[str] = None,
 ) -> Tuple[GameMatch, Optional[str], int]:
-    """Transaction-safe, server-authoritative move execution for 2P & 4P matches."""
+    """Transaction-safe, server-authoritative, idempotent move execution for 2P & 4P matches."""
+
+    clean_action_id = (
+        str(client_action_id).strip()[:64]
+        if client_action_id and str(client_action_id).strip()
+        else None
+    )
 
     def _execute() -> Tuple[GameMatch, Optional[str], int]:
         with transaction.atomic():
@@ -509,6 +715,12 @@ def apply_authoritative_move(
                 match = GameMatch.objects.select_for_update().get(id=match_id)
             except GameMatch.DoesNotExist:
                 return None, "Match not found.", 404  # type: ignore[return-value]
+
+            # Idempotent retry check: already-committed client_action_id returns 200 cleanly
+            if clean_action_id and GameMove.objects.filter(
+                match=match, player=user, client_action_id=clean_action_id
+            ).exists():
+                return match, None, 200
 
             if finalize_timeout_if_needed(match):
                 return match, "Time expired before move was processed.", 409
@@ -549,9 +761,14 @@ def apply_authoritative_move(
                     action_type=action["type"],
                     payload=action,
                     notation=notation,
+                    client_action_id=clean_action_id,
                 )
             except IntegrityError:
                 match.refresh_from_db()
+                if clean_action_id and GameMove.objects.filter(
+                    match=match, player=user, client_action_id=clean_action_id
+                ).exists():
+                    return match, None, 200
                 return match, "Concurrent move conflict; state refreshed.", 409
 
             next_dict = engine_state_to_dict(next_engine_state, match.state_json["players"])
@@ -608,6 +825,19 @@ def get_match_spectator_count(match_id: str) -> int:
     return len(bucket)
 
 
+def get_total_spectator_count() -> int:
+    now_ts = time.monotonic()
+    unique_viewers: set[str] = set()
+    for match_id, bucket in list(_SPECTATOR_SESSIONS.items()):
+        stale = [k for k, ts in bucket.items() if now_ts - ts > _SPECTATOR_TTL_SEC]
+        for k in stale:
+            bucket.pop(k, None)
+        unique_viewers.update(bucket.keys())
+        if not bucket:
+            _SPECTATOR_SESSIONS.pop(match_id, None)
+    return len(unique_viewers)
+
+
 def sweep_stale_lifecycle(*, force: bool = False) -> Dict[str, int]:
     """Expires abandoned waiting rooms, stale matchmaking tickets, and timed-out/abandoned matches.
 
@@ -628,9 +858,9 @@ def sweep_stale_lifecycle(*, force: bool = False) -> Dict[str, int]:
     queue_cutoff = now - timedelta(minutes=getattr(dj_settings, "PATHCLASH_QUEUE_EXPIRY_MINUTES", 5))
     abandon_cutoff = now - timedelta(minutes=getattr(dj_settings, "PATHCLASH_MATCH_ABANDON_MINUTES", 15))
 
-    expired_rooms = GameRoom.objects.filter(status="waiting", updated_at__lt=room_cutoff).update(
-        status="cancelled", updated_at=now
-    )
+    expired_rooms = GameRoom.objects.filter(
+        status__in=["waiting", "ready"], updated_at__lt=room_cutoff
+    ).update(status="expired", start_countdown_until=None, updated_at=now)
     expired_tickets = MatchmakingTicket.objects.filter(
         status="searching", updated_at__lt=queue_cutoff
     ).update(status="cancelled", updated_at=now)

@@ -7,7 +7,6 @@ import {
   ChevronRight,
   Home,
   Megaphone,
-  Menu,
   Moon,
   Palette,
   Pencil,
@@ -21,10 +20,10 @@ import {
   UserRound,
   Wifi,
   WifiOff,
-  X,
 } from 'lucide-react';
 import { BrandLogo } from './components/BrandLogo';
 import { Footer, type FooterNavTarget } from './components/Footer';
+import { MobileFloatingNav, type MobileNavTarget } from './components/MobileFloatingNav';
 import { PlayerNameModal } from './components/PlayerNameModal';
 import { LeaderboardPage } from './pages/LeaderboardPage';
 import { LobbyPage } from './pages/LobbyPage';
@@ -32,7 +31,7 @@ import { MatchPage } from './pages/MatchPage';
 import { OnlineMatchPage } from './pages/OnlineMatchPage';
 import { RoomWaitingPage } from './pages/RoomWaitingPage';
 import type { InfoPageSlug } from './pages/InfoPage';
-import { api, type PublicStatusDTO } from './services/api';
+import { api, type PublicStatusDTO, type ReplayBundleDTO } from './services/api';
 import { useAuthStore } from './stores/useAuthStore';
 import { useGameStore } from './stores/useGameStore';
 import { useOnlineStore } from './stores/useOnlineStore';
@@ -84,10 +83,11 @@ export const App: React.FC = () => {
   const [view, setView] = useState<ActiveView>('lobby');
   const [infoSlug, setInfoSlug] = useState<InfoPageSlug>('rules');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [nameModalOpen, setNameModalOpen] = useState(false);
   const [selectedProfileUsername, setSelectedProfileUsername] = useState<string | null>(null);
   const [selectedReplayMatchId, setSelectedReplayMatchId] = useState<string | null>(null);
+  const [selectedLocalReplay, setSelectedLocalReplay] = useState<ReplayBundleDTO | null>(null);
+  const [replayAutoAnalyze, setReplayAutoAnalyze] = useState<boolean>(true);
   const [publicStatus, setPublicStatus] = useState<PublicStatusDTO | null>(null);
   const [serverHealthy, setServerHealthy] = useState<boolean | null>(null);
 
@@ -96,7 +96,17 @@ export const App: React.FC = () => {
   const { isOnline, updateAvailable, initPwa, applyUpdate } = usePwaStore();
   const startMatch = useGameStore((s) => s.startMatch);
   const gamePly = useGameStore((s) => s.game.ply);
-  const { match: onlineMatch, loadMatch, joinRoomByCode } = useOnlineStore();
+  const {
+    match: onlineMatch,
+    ticket: queueTicket,
+    loadMatch,
+    joinRoomByCode,
+    startQueue,
+    pollQueue,
+    cancelQueue,
+    createPrivateRoom,
+    checkActiveSession,
+  } = useOnlineStore();
 
   const isAdmin = Boolean(profile?.is_staff || profile?.is_superuser);
 
@@ -109,15 +119,18 @@ export const App: React.FC = () => {
       setServerHealthy(false);
       return;
     }
-    api
-      .publicStatus()
-      .then((st) => {
-        setPublicStatus(st);
+    Promise.allSettled([api.health(), api.publicStatus()]).then(([healthRes, statusRes]) => {
+      if (statusRes.status === 'fulfilled') {
+        setPublicStatus(statusRes.value);
+      }
+      if (healthRes.status === 'fulfilled' && healthRes.value.status === 'ok') {
         setServerHealthy(true);
-      })
-      .catch(() => {
+      } else if (statusRes.status === 'fulfilled') {
+        setServerHealthy(true);
+      } else {
         setServerHealthy(false);
-      });
+      }
+    });
   }, [isOnline]);
 
   useEffect(() => {
@@ -146,26 +159,62 @@ export const App: React.FC = () => {
       void joinRoomByCode(joinCode).then((room) => {
         if (room) setView('room');
       });
+    } else {
+      void checkActiveSession().then((session) => {
+        if (session.matchId) setView('online_match');
+        else if (session.roomCode) setView('room');
+      });
     }
-  }, [refreshProfile, loadMatch, joinRoomByCode]);
+  }, [refreshProfile, loadMatch, joinRoomByCode, checkActiveSession]);
+
+  // Global matchmaking queue poller so pairing transitions into the live match from ANY view
+  useEffect(() => {
+    if (!queueTicket || queueTicket.status !== 'searching') return;
+    const id = window.setInterval(() => {
+      void pollQueue().then((matchedId) => {
+        if (matchedId) setView('online_match');
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [queueTicket, pollQueue]);
+
+  // Global scroll-to-top whenever the active page/view or info page changes
+  // (fixes footer links leaving the viewport stuck at the bottom of the new page)
+  useEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    document.documentElement.scrollTop = 0;
+    document.body.scrollTop = 0;
+  }, [view, infoSlug]);
 
   const openProfile = (username: string | null = null) => {
     setSelectedProfileUsername(username);
     setView('profile');
-    setMobileMoreOpen(false);
   };
 
-  const openReplay = (matchId: string) => {
+  const openReplay = (matchId: string, autoAnalyze = true) => {
+    setSelectedLocalReplay(null);
     setSelectedReplayMatchId(matchId);
+    setReplayAutoAnalyze(autoAnalyze);
     setView('replay');
-    setMobileMoreOpen(false);
+  };
+
+  const openLocalReplay = (bundle: ReplayBundleDTO, autoAnalyze = true) => {
+    setSelectedReplayMatchId(null);
+    setSelectedLocalReplay(bundle);
+    setReplayAutoAnalyze(autoAnalyze);
+    setView('replay');
   };
 
   const openInfo = (slug: InfoPageSlug) => {
     setInfoSlug(slug);
     setView('info');
-    setMobileMoreOpen(false);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+  };
+
+  const handleMobileNav = (target: MobileNavTarget) => {
+    if (target === 'profile') openProfile(null);
+    else setView(target);
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
   };
 
   const handleFooterNavigate = (target: FooterNavTarget) => {
@@ -174,7 +223,6 @@ export const App: React.FC = () => {
       case 'ranked':
       case 'four_player':
         setView('lobby');
-        window.scrollTo({ top: 0, behavior: 'smooth' });
         break;
       case 'computer':
         startMatch({ mode: 'computer', aiDifficulty: 'casual' });
@@ -200,6 +248,7 @@ export const App: React.FC = () => {
         openInfo(target);
         break;
     }
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
   };
 
   const navItems: Array<{ id: ActiveView; label: string; testId: string; icon: React.ReactNode }> = [
@@ -222,22 +271,14 @@ export const App: React.FC = () => {
       : []),
   ];
 
-  const mobileNavItems: Array<{ id: ActiveView | 'more'; label: string; icon: React.ReactNode }> = [
-    { id: 'lobby', label: 'Play', icon: <Home className="h-4 w-4" /> },
-    { id: 'tournaments', label: 'Tourneys', icon: <Award className="h-4 w-4" /> },
-    { id: 'puzzles', label: 'Puzzles', icon: <Puzzle className="h-4 w-4" /> },
-    { id: 'leaderboard', label: 'Rankings', icon: <Trophy className="h-4 w-4" /> },
-    { id: 'more', label: 'More', icon: <Menu className="h-4 w-4" /> },
-  ];
-
   const isInMatchView = view === 'match' || view === 'online_match';
 
   return (
-    <div className="flex min-h-screen w-full bg-[var(--pc-bg)] text-[var(--pc-text)]">
+    <div className="flex min-h-dvh w-full bg-[var(--pc-bg)] text-[var(--pc-text)]">
       {/* Desktop Sticky Collapsible Sidebar */}
       <aside
         data-testid="desktop-sidebar"
-        className={`sticky top-0 hidden h-screen shrink-0 flex-col justify-between border-r border-[var(--pc-border)] bg-[var(--pc-surface)] transition-[width] duration-200 lg:flex ${
+        className={`sticky top-0 hidden h-[100dvh] shrink-0 flex-col justify-between overflow-y-auto border-r border-[var(--pc-border)] bg-[var(--pc-surface)] transition-[width] duration-200 lg:flex ${
           sidebarCollapsed ? 'w-[68px] px-2.5 py-4' : 'w-56 p-3.5'
         }`}
       >
@@ -316,7 +357,11 @@ export const App: React.FC = () => {
                     {profile?.display_name ?? 'Set Player Name'}
                   </div>
                   <div className="text-[10px] text-[var(--pc-text-muted)]">
-                    {profile ? 'Click to rename' : 'Tap to choose name'}
+                    {profile
+                      ? profile.is_guest
+                        ? 'Guest · Tap for Email Login'
+                        : 'Permanent Account'
+                      : 'Guest or Email Login'}
                   </div>
                 </div>
               )}
@@ -411,6 +456,27 @@ export const App: React.FC = () => {
           </div>
         )}
 
+        {queueTicket && queueTicket.status === 'searching' && view !== 'lobby' && (
+          <div
+            data-testid="global-searching-banner"
+            className="flex items-center justify-between gap-3 border-b border-[#8B5CF6]/45 bg-[#8B5CF6]/15 px-4 py-2 text-xs font-semibold text-[#E9D5FF]"
+          >
+            <div className="flex items-center gap-2">
+              <span className="h-2 w-2 animate-ping rounded-full bg-[#22D3EE]" />
+              <span>
+                Searching for {queueTicket.mode === 'ranked' ? 'Ranked' : 'Quick Play'} opponent…
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void cancelQueue()}
+              className="rounded-md border border-[var(--pc-border-strong)] bg-[var(--pc-surface)] px-2.5 py-1 text-[11px] font-bold text-[var(--pc-text)]"
+            >
+              Cancel
+            </button>
+          </div>
+        )}
+
         {updateAvailable && (
           <div className="flex items-center justify-between gap-3 border-b border-[#8B5CF6]/40 bg-[#8B5CF6]/15 px-4 py-2 text-xs font-semibold text-[#E9D5FF]">
             <span>A new version of PathClash is ready.</span>
@@ -469,12 +535,20 @@ export const App: React.FC = () => {
                 onBackToLobby={() => setView('lobby')}
                 onOpenSettings={() => setView('studio')}
                 onOpenReplay={openReplay}
+                onFindNewOpponent={(mode, timeSec, incSec) => {
+                  setView('lobby');
+                  void startQueue(mode, timeSec, incSec).then((matchedId) => {
+                    if (matchedId) setView('online_match');
+                  });
+                }}
+                onOpenTournamentBracket={() => setView('tournaments')}
               />
             )}
             {view === 'match' && (
               <MatchPage
                 onBackToLobby={() => setView('lobby')}
                 onOpenSettings={() => setView('studio')}
+                onOpenLocalReplay={openLocalReplay}
               />
             )}
             {view === 'puzzles' && <PuzzlesPage />}
@@ -491,6 +565,8 @@ export const App: React.FC = () => {
             {view === 'replay' && (
               <ReplayStudioPage
                 matchId={selectedReplayMatchId}
+                localReplay={selectedLocalReplay}
+                autoAnalyze={replayAutoAnalyze}
                 onBack={() => setView('lobby')}
                 onOpenProfile={(uname) => openProfile(uname)}
               />
@@ -522,90 +598,61 @@ export const App: React.FC = () => {
         </main>
 
         {!isInMatchView && (
-          <Footer serverHealthy={serverHealthy} onNavigate={handleFooterNavigate} />
-        )}
-
-        {/* Mobile Bottom Navigation Bar */}
-        {!isInMatchView && (
-          <nav
-            aria-label="Mobile navigation"
-            className="pb-safe fixed right-0 bottom-0 left-0 z-40 grid grid-cols-5 border-t border-[var(--pc-border)] bg-[var(--pc-surface)]/95 px-1.5 pt-1.5 backdrop-blur lg:hidden"
-          >
-            {mobileNavItems.map((item) => {
-              const active =
-                item.id === 'more'
-                  ? mobileMoreOpen || ['profile', 'tutorial', 'studio', 'settings', 'info'].includes(view)
-                  : view === item.id;
-              return (
-                <button
-                  key={item.label}
-                  type="button"
-                  onClick={() => {
-                    if (item.id === 'more') {
-                      setMobileMoreOpen((v) => !v);
-                    } else {
-                      setMobileMoreOpen(false);
-                      setView(item.id);
-                    }
-                  }}
-                  className={`flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[10px] font-semibold transition ${
-                    active ? 'text-[#8B5CF6]' : 'text-[var(--pc-text-muted)]'
-                  }`}
-                >
-                  {item.icon}
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
-          </nav>
+          <div className="pb-floating-nav lg:pb-0">
+            <Footer serverHealthy={serverHealthy} onNavigate={handleFooterNavigate} />
+          </div>
         )}
       </div>
 
-      {/* Mobile More Drawer */}
-      {mobileMoreOpen && !isInMatchView && (
-        <div
-          className="fixed inset-0 z-50 flex items-end bg-black/60 backdrop-blur-xs lg:hidden"
-          onClick={() => setMobileMoreOpen(false)}
-        >
-          <div
-            className="pb-safe w-full rounded-t-2xl border-t border-[var(--pc-border-strong)] bg-[var(--pc-surface)] p-4 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="mb-3 flex items-center justify-between">
-              <span className="text-xs font-bold uppercase tracking-wider text-[var(--pc-text-muted)]">
-                More Destinations
-              </span>
-              <button
-                type="button"
-                onClick={() => setMobileMoreOpen(false)}
-                className="rounded-lg p-1 text-[var(--pc-text-muted)]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              {[
-                { label: 'Profile', icon: <UserRound className="h-4 w-4" />, action: () => openProfile(null) },
-                { label: onlineMatch ? 'Active Match' : 'Arena', icon: <Swords className="h-4 w-4" />, action: () => { setView(onlineMatch ? 'online_match' : 'match'); setMobileMoreOpen(false); } },
-                { label: 'Board Studio', icon: <Palette className="h-4 w-4" />, action: () => { setView('studio'); setMobileMoreOpen(false); } },
-                { label: 'Settings', icon: <Settings className="h-4 w-4" />, action: () => { setView('settings'); setMobileMoreOpen(false); } },
-                { label: 'How to Play', icon: <BookOpen className="h-4 w-4" />, action: () => { setView('tutorial'); setMobileMoreOpen(false); } },
-                { label: 'Game Rules', icon: <BookOpen className="h-4 w-4" />, action: () => openInfo('rules') },
-              ].map((entry) => (
-                <button
-                  key={entry.label}
-                  type="button"
-                  onClick={entry.action}
-                  className="flex items-center gap-2.5 rounded-lg border border-[var(--pc-border)] bg-[var(--pc-elevated)] px-3 py-2.5 text-xs font-semibold text-[var(--pc-text)]"
-                >
-                  <span className="text-[#8B5CF6]">{entry.icon}</span>
-                  <span>{entry.label}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Instagram-Inspired Floating Scroll-Aware Mobile Navigation */}
+      <MobileFloatingNav
+        activeView={view}
+        hiddenForMatch={isInMatchView}
+        profile={profile}
+        hasActiveOnlineMatch={Boolean(onlineMatch && onlineMatch.status === 'playing')}
+        isAdmin={isAdmin}
+        uiTheme={uiTheme}
+        reducedMotion={reducedMotion}
+        onNavigate={handleMobileNav}
+        onQuickPlay={() => {
+          setView('lobby');
+          void startQueue('quick', 300, 3).then((matchedId) => {
+            if (matchedId) setView('online_match');
+          });
+        }}
+        onPlayComputer={() => {
+          startMatch({ mode: 'computer', aiDifficulty: 'casual' });
+          setView('match');
+        }}
+        onCreateFriendRoom={() => {
+          void createPrivateRoom({
+            mode: 'friend',
+            player_count: 2,
+            board_size: 9,
+            walls_per_player: 10,
+            time_control_sec: 300,
+            increment_sec: 3,
+            is_public: false,
+          }).then((r) => {
+            if (r) setView('room');
+          });
+        }}
+        onCreate4PRoom={() => {
+          void createPrivateRoom({
+            mode: 'four_player',
+            player_count: 4,
+            board_size: 9,
+            walls_per_player: 5,
+            time_control_sec: 300,
+            increment_sec: 3,
+            is_public: true,
+          }).then((r) => {
+            if (r) setView('room');
+          });
+        }}
+        onOpenNameModal={() => setNameModalOpen(true)}
+        onToggleTheme={toggleUITheme}
+      />
 
       <PlayerNameModal open={nameModalOpen} onClose={() => setNameModalOpen(false)} />
     </div>

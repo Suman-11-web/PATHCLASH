@@ -5,11 +5,13 @@
     --pc-bg: #090E17;
     --pc-surface: #101725;
     --pc-elevated: #172133;
+    --pc-surface-elevated: #172133;
     --pc-elevated-hover: #1D2940;
-    --pc-border: rgba(148, 163, 184, 0.13);
-    --pc-border-strong: rgba(148, 163, 184, 0.26);
-    --pc-text: #F1F5F9;
-    --pc-text-muted: #94A3B8;
+    --pc-border: rgba(148, 163, 184, 0.16);
+    --pc-border-strong: rgba(148, 163, 184, 0.3);
+    --pc-text: #F8FAFC;
+    --pc-text-muted: #A3B3C9;
+    --pc-muted: #A3B3C9;
     --pc-accent: #8B5CF6;
     --pc-accent-hover: #7C3AED;
     --pc-accent-2: #22D3EE;
@@ -21,22 +23,24 @@
   }
 
   html.light {
-    --pc-bg: #F4F6FA;
+    --pc-bg: #F3F6FB;
     --pc-surface: #FFFFFF;
-    --pc-elevated: #EDF1F7;
-    --pc-elevated-hover: #E2E8F2;
-    --pc-border: rgba(15, 23, 42, 0.1);
-    --pc-border-strong: rgba(15, 23, 42, 0.2);
-    --pc-text: #0F172A;
-    --pc-text-muted: #475569;
-    --pc-accent: #7C3AED;
-    --pc-accent-hover: #6D28D9;
-    --pc-accent-2: #0891B2;
-    --pc-success: #16A34A;
-    --pc-warning: #D97706;
-    --pc-danger: #DC2626;
-    --pc-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
-    --pc-shadow-md: 0 10px 24px -10px rgba(15, 23, 42, 0.14);
+    --pc-elevated: #E9EFF8;
+    --pc-surface-elevated: #E9EFF8;
+    --pc-elevated-hover: #DCE5F4;
+    --pc-border: rgba(15, 23, 42, 0.14);
+    --pc-border-strong: rgba(15, 23, 42, 0.28);
+    --pc-text: #0B1220;
+    --pc-text-muted: #334155;
+    --pc-muted: #334155;
+    --pc-accent: #6D28D9;
+    --pc-accent-hover: #5B21B6;
+    --pc-accent-2: #0E7490;
+    --pc-success: #15803D;
+    --pc-warning: #B45309;
+    --pc-danger: #B91C1C;
+    --pc-shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.08);
+    --pc-shadow-md: 0 10px 24px -10px rgba(15, 23, 42, 0.16);
   }
 
   html.high-contrast {
@@ -44,11 +48,16 @@
     --pc-border-strong: rgba(241, 245, 249, 0.85);
   }
 
+  html.light.high-contrast {
+    --pc-border: rgba(15, 23, 42, 0.45);
+    --pc-border-strong: rgba(15, 23, 42, 0.8);
+  }
+
   html,
   body {
     margin: 0;
     padding: 0;
-    overflow-x: hidden;
+    overflow-x: clip;
     background-color: var(--pc-bg);
     color: var(--pc-text);
     font-family: 'Inter', 'Manrope', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
@@ -63,6 +72,10 @@
 
   .pb-safe {
     padding-bottom: max(0.375rem, env(safe-area-inset-bottom));
+  }
+
+  .pb-floating-nav {
+    padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
   }
 }
 
@@ -125,3 +138,46 @@ html.reduced-motion *::after {
   animation-iteration-count: 1 !important;
   transition-duration: 0.01ms !important;
 }
+
+/* ============================================================================
+ * Light Mode High-Contrast Text Visibility Optimization
+ * Ensures dark-mode pastel utility classes remain crisp (WCAG AA/AAA) on light
+ * backgrounds while preserving intentionally dark modals/cards (.pc-always-dark).
+ * ============================================================================ */
+html.light :is(.text-\[\#C4B5FD\], .text-\[\#A78BFA\], .text-\[\#E9D5FF\], .text-violet-200, .text-violet-300):not(.pc-always-dark):not(.pc-always-dark *) {
+  color: #5B21B6 !important;
+}
+
+html.light :is(.text-\[\#67E8F9\], .text-\[\#CFFAFE\], .text-\[\#22D3EE\], .text-cyan-200, .text-cyan-300):not(.pc-always-dark):not(.pc-always-dark *) {
+  color: #0E7490 !important;
+}
+
+html.light :is(.text-emerald-200, .text-emerald-300, .text-emerald-400, .text-\[\#22C55E\]):not(.pc-always-dark):not(.pc-always-dark *) {
+  color: #15803D !important;
+}
+
+html.light :is(.text-amber-100, .text-amber-200, .text-amber-300, .text-amber-400):not(.pc-always-dark):not(.pc-always-dark *) {
+  color: #B45309 !important;
+}
+
+html.light :is(.text-red-200, .text-red-300, .text-red-400, .text-rose-200, .text-rose-300, .text-rose-400):not(.pc-always-dark):not(.pc-always-dark *) {
+  color: #B91C1C !important;
+}
+
+html.light :is(.text-orange-200, .text-orange-300):not(.pc-always-dark):not(.pc-always-dark *) {
+  color: #C2410C !important;
+}
+
+html.light :is(.text-slate-200, .text-slate-300):not(.pc-always-dark):not(.pc-always-dark *) {
+  color: #1E293B !important;
+}
+
+html.light :is(.text-slate-400):not(.pc-always-dark):not(.pc-always-dark *) {
+  color: #475569 !important;
+}
+
+html.light input::placeholder,
+html.light textarea::placeholder {
+  color: #64748B;
+}
+

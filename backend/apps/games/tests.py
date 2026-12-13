@@ -215,3 +215,549 @@ class PathClashMultiplayerAPITest(TestCase):
         lobby = self.client_a.get("/api/games/lobby/")
         self.assertEqual(lobby.status_code, 200)
         self.assertGreaterEqual(lobby.data["online_players"], 2)
+
+
+class RoomLifecycleAndIdempotencyTest(TestCase):
+    """Tests for 4P/2P room state machine, host migration, disconnect grace, auto-start, and move idempotency."""
+
+    def _guest(self, name: str) -> tuple[APIClient, dict]:
+        c = APIClient()
+        res = c.post("/api/auth/guest/", {"display_name": name}, format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        c.credentials(HTTP_AUTHORIZATION=f"Token {res.data['token']}")
+        return c, res.data["profile"]
+
+    def test_four_player_host_leaves_migrates_host_and_auto_starts_without_original_owner(self) -> None:
+        c_host, p_host = self._guest("OrigHost")
+        c_m1, p_m1 = self._guest("MobilePlayer")
+        c_p2, _ = self._guest("JoinerTwo")
+        c_p3, _ = self._guest("JoinerThree")
+        c_p4, _ = self._guest("JoinerFour")
+
+        # 1. Host creates 4P room
+        r = c_host.post(
+            "/api/games/rooms/",
+            {"mode": "four_player", "player_count": 4, "board_size": 9, "walls_per_player": 5},
+            format="json",
+        )
+        self.assertEqual(r.status_code, 201)
+        code = r.data["room"]["code"]
+        self.assertEqual(r.data["room"]["occupied_seats"], 1)
+        self.assertEqual(r.data["room"]["host_id"], p_host["id"])
+
+        # 2. Mobile player joins (2/4)
+        j1 = c_m1.post(f"/api/games/rooms/{code}/join/", {}, format="json")
+        self.assertEqual(j1.status_code, 200)
+        self.assertEqual(j1.data["room"]["occupied_seats"], 2)
+
+        # 3. Original host explicitly leaves -> occupancy drops to 1/4, host migrates to MobilePlayer
+        leave = c_host.post(f"/api/games/rooms/{code}/leave/", {}, format="json")
+        self.assertEqual(leave.status_code, 200)
+        self.assertEqual(leave.data["room"]["occupied_seats"], 1)
+        self.assertEqual(leave.data["room"]["host_id"], p_m1["id"])
+        self.assertEqual(leave.data["room"]["previous_host_name"], "OrigHost")
+        self.assertIsNotNone(leave.data["room"]["host_migrated_at"])
+
+        # Mobile polls room -> sees 1/4 and itself as host
+        poll_m1 = c_m1.get(f"/api/games/rooms/{code}/")
+        self.assertEqual(poll_m1.status_code, 200)
+        self.assertEqual(poll_m1.data["room"]["occupied_seats"], 1)
+        self.assertTrue(poll_m1.data["room"]["viewer_is_host"])
+
+        # 4. Three new players join (total 4/4) and all 4 mark ready -> auto-starts ONE match
+        for client in (c_p2, c_p3, c_p4):
+            jr = client.post(f"/api/games/rooms/{code}/join/", {}, format="json")
+            self.assertEqual(jr.status_code, 200)
+
+        # Full room rejects a 5th player
+        c_extra, _ = self._guest("ExtraFifth")
+        full_res = c_extra.post(f"/api/games/rooms/{code}/join/", {}, format="json")
+        self.assertEqual(full_res.status_code, 409)
+
+        # All 4 mark ready
+        for client in (c_m1, c_p2, c_p3):
+            rr = client.post(f"/api/games/rooms/{code}/ready/", {"is_ready": True}, format="json")
+            self.assertEqual(rr.status_code, 200)
+            self.assertIsNone(rr.data["room"]["active_match_id"])
+
+        last_ready = c_p4.post(f"/api/games/rooms/{code}/ready/", {"is_ready": True}, format="json")
+        self.assertEqual(last_ready.status_code, 200)
+        self.assertEqual(last_ready.data["room"]["room_state"], "STARTED")
+        match_id = last_ready.data["match"]["id"]
+        self.assertIsNotNone(match_id)
+
+        # Repeated start request returns the exact same match idempotently
+        repeat_start = c_m1.post(f"/api/games/rooms/{code}/start/", {}, format="json")
+        self.assertEqual(repeat_start.status_code, 200)
+        self.assertEqual(repeat_start.data["match"]["id"], match_id)
+        self.assertEqual(GameMatch.objects.filter(room__code=code).count(), 1)
+
+        # Every participant polling the room receives the same active_match_id
+        for client in (c_m1, c_p2, c_p3, c_p4):
+            pr = client.get(f"/api/games/rooms/{code}/")
+            self.assertEqual(pr.data["room"]["active_match_id"], match_id)
+
+    def test_last_member_leaving_closes_room_and_disconnect_grace_migrates_host(self) -> None:
+        from apps.games.models import RoomParticipant
+
+        c1, _ = self._guest("SoloHost")
+        r = c1.post("/api/games/rooms/", {"mode": "friend", "player_count": 2}, format="json")
+        code = r.data["room"]["code"]
+
+        leave = c1.post(f"/api/games/rooms/{code}/leave/", {}, format="json")
+        self.assertEqual(leave.status_code, 200)
+        self.assertEqual(leave.data["room"]["room_state"], "CANCELLED")
+        self.assertEqual(leave.data["room"]["occupied_seats"], 0)
+
+        c2, _ = self._guest("LateJoiner")
+        j = c2.post(f"/api/games/rooms/{code}/join/", {}, format="json")
+        self.assertEqual(j.status_code, 409)
+
+        # Disconnect grace expiration migrates host
+        c_a, p_a = self._guest("DisconnectingHost")
+        c_b, p_b = self._guest("StayingGuest")
+        r2 = c_a.post("/api/games/rooms/", {"mode": "friend", "player_count": 2}, format="json")
+        code2 = r2.data["room"]["code"]
+        c_b.post(f"/api/games/rooms/{code2}/join/", {}, format="json")
+
+        # Age host's heartbeat past reconnect grace window (45s ago)
+        RoomParticipant.objects.filter(room__code=code2, user_id=p_a["id"]).update(
+            last_heartbeat_at=timezone.now() - timedelta(seconds=45)
+        )
+        poll_b = c_b.get(f"/api/games/rooms/{code2}/")
+        self.assertEqual(poll_b.status_code, 200)
+        self.assertEqual(poll_b.data["room"]["occupied_seats"], 1)
+        self.assertEqual(poll_b.data["room"]["host_id"], p_b["id"])
+
+    def test_idempotent_move_submission_and_active_session_recovery(self) -> None:
+        c1, _ = self._guest("IdemOne")
+        c2, _ = self._guest("IdemTwo")
+
+        r = c1.post("/api/games/rooms/", {"mode": "friend", "player_count": 2}, format="json")
+        code = r.data["room"]["code"]
+        c2.post(f"/api/games/rooms/{code}/join/", {}, format="json")
+
+        # Active session returns the waiting room before start
+        sess = c1.get("/api/games/active-session/")
+        self.assertEqual(sess.status_code, 200)
+        self.assertEqual(sess.data["active_room"]["code"], code)
+
+        ready = c2.post(f"/api/games/rooms/{code}/ready/", {"is_ready": True}, format="json")
+        match_id = ready.data["match"]["id"]
+        v1 = ready.data["match"]["state_version"]
+
+        # Active session returns the live match after start
+        sess2 = c1.get("/api/games/active-session/")
+        self.assertEqual(sess2.data["active_match_id"], match_id)
+
+        # Submit wall placement with client_action_id -> retry same client_action_id returns 200 without double deduction
+        action_id = "act-wall-001-uuid"
+        move1 = c1.post(
+            f"/api/games/matches/{match_id}/move/",
+            {
+                "action": {"type": "wall", "wall": {"row": 3, "col": 3, "orientation": "H"}},
+                "expected_version": v1,
+                "client_action_id": action_id,
+            },
+            format="json",
+        )
+        self.assertEqual(move1.status_code, 200)
+        self.assertEqual(move1.data["match"]["state"]["ply"], 1)
+        self.assertEqual(move1.data["match"]["state"]["players"][0]["wallsRemaining"], 9)
+
+        # Exact retry of already-committed move -> 200 OK, ply stays 1, wallsRemaining stays 9
+        move1_retry = c1.post(
+            f"/api/games/matches/{match_id}/move/",
+            {
+                "action": {"type": "wall", "wall": {"row": 3, "col": 3, "orientation": "H"}},
+                "expected_version": v1,
+                "client_action_id": action_id,
+            },
+            format="json",
+        )
+        self.assertEqual(move1_retry.status_code, 200)
+        self.assertEqual(move1_retry.data["match"]["state"]["ply"], 1)
+        self.assertEqual(move1_retry.data["match"]["state"]["players"][0]["wallsRemaining"], 9)
+
+
+class PostMatchAndRematchLifecycleTest(TestCase):
+    """Comprehensive tests for Section 23 post-match stats, rematch lifecycle, 4P rematch, and tournament rules."""
+
+    def _register(self, username: str) -> tuple[APIClient, dict]:
+        client = APIClient()
+        res = client.post(
+            "/api/auth/register/",
+            {"username": username, "password": "StrongPass123!", "display_name": username},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 201, res.data)
+        client.credentials(HTTP_AUTHORIZATION=f"Token {res.data['token']}")
+        return client, res.data["profile"]
+
+    def _guest(self, name: str) -> tuple[APIClient, dict]:
+        client = APIClient()
+        res = client.post("/api/auth/guest/", {"display_name": name}, format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        client.credentials(HTTP_AUTHORIZATION=f"Token {res.data['token']}")
+        return client, res.data["profile"]
+
+    def _start_2p_friend_match(self, c1: APIClient, c2: APIClient) -> str:
+        r = c1.post(
+            "/api/games/rooms/",
+            {"mode": "friend", "board_size": 9, "walls_per_player": 10, "time_control_sec": 300, "increment_sec": 3},
+            format="json",
+        )
+        code = r.data["room"]["code"]
+        c2.post(f"/api/games/rooms/{code}/join/", {}, format="json")
+        ready = c2.post(f"/api/games/rooms/{code}/ready/", {"is_ready": True}, format="json")
+        return ready.data["match"]["id"]
+
+    def test_2p_rematch_request_duplicate_cancel_decline_expiry_and_atomic_accept(self) -> None:
+        from apps.games.models import MatchRematchRequest
+
+        c1, p1 = self._guest("RematchAlpha")
+        c2, p2 = self._guest("RematchBeta")
+        match_id = self._start_2p_friend_match(c1, c2)
+
+        # Place one wall then resign so barricades_used & duration_sec are populated
+        c1.post(
+            f"/api/games/matches/{match_id}/move/",
+            {"action": {"type": "wall", "wall": {"row": 3, "col": 3, "orientation": "H"}}},
+            format="json",
+        )
+        resign = c2.post(f"/api/games/matches/{match_id}/resign/", {}, format="json")
+        self.assertEqual(resign.status_code, 200)
+        self.assertEqual(resign.data["match"]["status"], "finished")
+        self.assertEqual(resign.data["match"]["barricades_used"], [1, 0])
+        self.assertIsNotNone(resign.data["match"]["finished_at"])
+        self.assertGreaterEqual(resign.data["match"]["duration_sec"], 0)
+        self.assertIsNone(resign.data["match"]["rating_changes"])
+
+        # 1. Request rematch
+        req1 = c1.post(f"/api/games/matches/{match_id}/rematch/", {"action": "request"}, format="json")
+        self.assertEqual(req1.status_code, 200)
+        self.assertEqual(req1.data["match"]["rematch"]["status"], "pending")
+        self.assertEqual(req1.data["match"]["rematch"]["requested_by_seat"], 0)
+        self.assertEqual(req1.data["match"]["rematch"]["accepted_seats"], [0])
+
+        # 2. Duplicate request by same player rejected with 409
+        dup = c1.post(f"/api/games/matches/{match_id}/rematch/", {"action": "request"}, format="json")
+        self.assertEqual(dup.status_code, 409)
+
+        # 3. Requester cancels pending rematch
+        cancel = c1.post(f"/api/games/matches/{match_id}/rematch/", {"action": "cancel"}, format="json")
+        self.assertEqual(cancel.status_code, 200)
+        self.assertEqual(cancel.data["match"]["rematch"]["status"], "cancelled")
+
+        # 4. New request -> opponent declines
+        c1.post(f"/api/games/matches/{match_id}/rematch/", {"action": "request"}, format="json")
+        decline = c2.post(f"/api/games/matches/{match_id}/rematch/", {"action": "decline"}, format="json")
+        self.assertEqual(decline.status_code, 200)
+        self.assertEqual(decline.data["match"]["rematch"]["status"], "declined")
+        self.assertEqual(decline.data["match"]["rematch"]["declined_by_seat"], 1)
+
+        # 5. New request -> expires after 60s
+        c1.post(f"/api/games/matches/{match_id}/rematch/", {"action": "request"}, format="json")
+        MatchRematchRequest.objects.filter(match_id=match_id, status="pending").update(
+            expires_at=timezone.now() - timedelta(seconds=5)
+        )
+        poll_expired = c2.get(f"/api/games/matches/{match_id}/state/")
+        self.assertEqual(poll_expired.status_code, 200)
+        self.assertEqual(poll_expired.data["match"]["rematch"]["status"], "expired")
+
+        # 6. Fresh request -> opponent accepts -> exactly ONE new match with rotated seats
+        c1.post(f"/api/games/matches/{match_id}/rematch/", {"action": "request"}, format="json")
+        acc = c2.post(f"/api/games/matches/{match_id}/rematch/", {"action": "accept"}, format="json")
+        self.assertEqual(acc.status_code, 200)
+        new_match_id = acc.data["match"]["id"]
+        self.assertNotEqual(new_match_id, match_id)
+        self.assertEqual(acc.data["match"]["players"][0]["display_name"], "RematchBeta")
+        self.assertEqual(acc.data["match"]["players"][1]["display_name"], "RematchAlpha")
+        self.assertEqual(acc.data["match"]["state"]["ply"], 0)
+        self.assertEqual(acc.data["match"]["state"]["players"][0]["wallsRemaining"], 10)
+        self.assertEqual(acc.data["match"]["state"]["players"][1]["wallsRemaining"], 10)
+
+        # Original completed match remains untouched & links to new_match_id
+        orig_state = c1.get(f"/api/games/matches/{match_id}/state/")
+        self.assertEqual(orig_state.data["match"]["status"], "finished")
+        self.assertEqual(orig_state.data["match"]["rematch_match_id"], new_match_id)
+        self.assertEqual(orig_state.data["match"]["rematch"]["status"], "accepted")
+        self.assertEqual(orig_state.data["match"]["rematch"]["resulting_match_id"], new_match_id)
+
+        # Repeated accept returns the same resulting match without creating duplicates
+        acc_again = c2.post(f"/api/games/matches/{match_id}/rematch/", {"action": "accept"}, format="json")
+        self.assertEqual(acc_again.status_code, 200)
+        self.assertEqual(acc_again.data["match"]["id"], new_match_id)
+        self.assertEqual(GameMatch.objects.filter(mode="friend").count(), 2)
+
+    def test_4p_rematch_requires_all_four_participants(self) -> None:
+        clients = [self._guest(f"FourP_{i}")[0] for i in range(4)]
+        r = clients[0].post(
+            "/api/games/rooms/",
+            {"mode": "four_player", "player_count": 4, "board_size": 9, "walls_per_player": 5},
+            format="json",
+        )
+        code = r.data["room"]["code"]
+        for c in clients[1:]:
+            c.post(f"/api/games/rooms/{code}/join/", {}, format="json")
+        match_id = None
+        for c in clients:
+            rr = c.post(f"/api/games/rooms/{code}/ready/", {"is_ready": True}, format="json")
+            if rr.data.get("match"):
+                match_id = rr.data["match"]["id"]
+        self.assertIsNotNone(match_id)
+
+        # Three players resign -> seat 0 wins
+        for c in clients[1:]:
+            c.post(f"/api/games/matches/{match_id}/resign/", {}, format="json")
+
+        # Seat 0 requests rematch, seats 1 and 2 accept -> still pending (3/4)
+        r0 = clients[0].post(f"/api/games/matches/{match_id}/rematch/", {"action": "request"}, format="json")
+        self.assertEqual(r0.data["match"]["rematch"]["status"], "pending")
+        self.assertEqual(len(r0.data["match"]["rematch"]["accepted_seats"]), 1)
+        self.assertEqual(len(r0.data["match"]["rematch"]["required_seats"]), 4)
+
+        r1 = clients[1].post(f"/api/games/matches/{match_id}/rematch/", {"action": "accept"}, format="json")
+        self.assertEqual(len(r1.data["match"]["rematch"]["accepted_seats"]), 2)
+        self.assertIsNone(r1.data["match"]["rematch_match_id"])
+
+        r2 = clients[2].post(f"/api/games/matches/{match_id}/rematch/", {"action": "accept"}, format="json")
+        self.assertEqual(len(r2.data["match"]["rematch"]["accepted_seats"]), 3)
+        self.assertIsNone(r2.data["match"]["rematch_match_id"])
+
+        # Seat 3 accepts -> 4/4 -> creates rotated 4P match
+        r3 = clients[3].post(f"/api/games/matches/{match_id}/rematch/", {"action": "accept"}, format="json")
+        self.assertEqual(r3.status_code, 200)
+        self.assertNotEqual(r3.data["match"]["id"], match_id)
+        self.assertEqual(r3.data["match"]["player_count"], 4)
+        self.assertEqual(r3.data["match"]["players"][0]["display_name"], "FourP_1")
+
+    def test_tournament_rematch_rejected_and_tournament_context_serialized(self) -> None:
+        from apps.tournaments.models import Tournament, TournamentMatch, TournamentParticipant
+
+        c1, p1 = self._register("tourney_winner")
+        c2, p2 = self._register("tourney_runnerup")
+        u1 = User.objects.get(id=p1["id"])
+        u2 = User.objects.get(id=p2["id"])
+
+        tournament = Tournament.objects.create(
+            title="Grand Championship Cup",
+            format="single_elimination",
+            status="active",
+            max_participants=2,
+            host=u1,
+        )
+        TournamentParticipant.objects.create(tournament=tournament, user=u1, seed=1)
+        TournamentParticipant.objects.create(tournament=tournament, user=u2, seed=2)
+
+        match_id = self._start_2p_friend_match(c1, c2)
+        gm = GameMatch.objects.get(id=match_id)
+        gm.mode = "tournament"
+        gm.save(update_fields=["mode"])
+        TournamentMatch.objects.create(
+            tournament=tournament,
+            round_number=1,
+            bracket_slot=0,
+            player1=u1,
+            player2=u2,
+            game_match=gm,
+            status="active",
+        )
+
+        # Player 2 resigns -> Player 1 becomes tournament champion
+        resign = c2.post(f"/api/games/matches/{match_id}/resign/", {}, format="json")
+        self.assertEqual(resign.status_code, 200)
+        self.assertFalse(resign.data["match"]["rematch"]["can_request"])
+        self.assertEqual(resign.data["match"]["tournament_context"]["tournament_id"], str(tournament.id))
+        self.assertEqual(resign.data["match"]["tournament_context"]["viewer_outcome"], "eliminated")
+
+        winner_state = c1.get(f"/api/games/matches/{match_id}/state/")
+        self.assertEqual(winner_state.data["match"]["tournament_context"]["viewer_outcome"], "champion")
+        self.assertEqual(winner_state.data["match"]["tournament_context"]["champion_name"], "tourney_winner")
+
+        # Rematch request on a tournament match MUST be rejected with 400
+        rematch_attempt = c1.post(f"/api/games/matches/{match_id}/rematch/", {"action": "request"}, format="json")
+        self.assertEqual(rematch_attempt.status_code, 400)
+
+
+class QuickPlayMatchmakingAndSessionRecoveryTest(TestCase):
+    """Regression tests for 2-device Quick Play pairing, ghost prevention, split-brain guard, and active-session recovery."""
+
+    def _guest(self, name: str) -> tuple[APIClient, dict]:
+        client = APIClient()
+        res = client.post("/api/auth/guest/", {"display_name": name}, format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        client.credentials(HTTP_AUTHORIZATION=f"Token {res.data['token']}")
+        return client, res.data["profile"]
+
+    def test_quick_play_two_players_pair_recover_active_session_and_prevent_split_brain(self) -> None:
+        c_mobile, _ = self._guest("MobileQuick")
+        c_mac, _ = self._guest("MacQuick")
+
+        # 1. Mobile clicks Quick Play -> searching ticket created
+        t1 = c_mobile.post(
+            "/api/matchmaking/queue/",
+            {"mode": "quick", "time_control_sec": 300, "increment_sec": 3},
+            format="json",
+        )
+        self.assertEqual(t1.status_code, 201)
+        self.assertEqual(t1.data["ticket"]["status"], "searching")
+        ticket1_id = t1.data["ticket"]["id"]
+
+        # Active session returns the searching ticket on reload
+        sess_searching = c_mobile.get("/api/games/active-session/")
+        self.assertEqual(sess_searching.status_code, 200)
+        self.assertIsNotNone(sess_searching.data["active_ticket"])
+        self.assertEqual(sess_searching.data["active_ticket"]["id"], ticket1_id)
+
+        # 2. Mac clicks Quick Play -> immediately paired with Mobile
+        t2 = c_mac.post(
+            "/api/matchmaking/queue/",
+            {"mode": "quick", "time_control_sec": 300, "increment_sec": 3},
+            format="json",
+        )
+        self.assertEqual(t2.status_code, 201)
+        self.assertEqual(t2.data["ticket"]["status"], "matched")
+        self.assertIsNotNone(t2.data["ticket"]["match"])
+        mac_match_id = t2.data["ticket"]["match"]["id"]
+
+        # 3. Mobile polls its ticket -> gets the EXACT SAME match
+        poll1 = c_mobile.get(f"/api/matchmaking/queue/{ticket1_id}/")
+        self.assertEqual(poll1.status_code, 200)
+        self.assertEqual(poll1.data["ticket"]["status"], "matched")
+        self.assertEqual(poll1.data["ticket"]["match"]["id"], mac_match_id)
+
+        # 4. If Mac accidentally clicks Quick Play again while in active match -> recovers existing match (no split-brain queue!)
+        t2_retry = c_mac.post(
+            "/api/matchmaking/queue/",
+            {"mode": "quick", "time_control_sec": 300, "increment_sec": 3},
+            format="json",
+        )
+        self.assertEqual(t2_retry.status_code, 201)
+        self.assertEqual(t2_retry.data["ticket"]["status"], "matched")
+        self.assertEqual(t2_retry.data["ticket"]["match"]["id"], mac_match_id)
+
+        # 5. ActiveSessionView returns full serialized active_match for BOTH players on page reload
+        sess_mobile = c_mobile.get("/api/games/active-session/")
+        sess_mac = c_mac.get("/api/games/active-session/")
+        self.assertEqual(sess_mobile.status_code, 200)
+        self.assertEqual(sess_mac.status_code, 200)
+        self.assertIsNotNone(sess_mobile.data["active_match"])
+        self.assertIsNotNone(sess_mac.data["active_match"])
+        self.assertEqual(sess_mobile.data["active_match"]["id"], mac_match_id)
+        self.assertEqual(sess_mac.data["active_match"]["id"], mac_match_id)
+
+    def test_stale_matchmaking_ticket_prevented_from_ghost_pairing(self) -> None:
+        from apps.matchmaking.models import MatchmakingTicket
+
+        c_ghost, _ = self._guest("GhostTab")
+        c_live, _ = self._guest("LivePlayer")
+
+        t_ghost = c_ghost.post(
+            "/api/matchmaking/queue/",
+            {"mode": "quick", "time_control_sec": 300, "increment_sec": 3},
+            format="json",
+        )
+        ghost_id = t_ghost.data["ticket"]["id"]
+
+        # Simulate closed tab (no poll for 35 seconds > 20s heartbeat cutoff)
+        MatchmakingTicket.objects.filter(id=ghost_id).update(
+            updated_at=timezone.now() - timedelta(seconds=35)
+        )
+
+        # Live player joins Quick Play -> must NOT be paired with dead ghost ticket
+        t_live = c_live.post(
+            "/api/matchmaking/queue/",
+            {"mode": "quick", "time_control_sec": 300, "increment_sec": 3},
+            format="json",
+        )
+        self.assertEqual(t_live.status_code, 201)
+        self.assertEqual(t_live.data["ticket"]["status"], "searching")
+        self.assertIsNone(t_live.data["ticket"]["match_id"])
+
+        ghost_ticket = MatchmakingTicket.objects.get(id=ghost_id)
+        self.assertEqual(ghost_ticket.status, "cancelled")
+
+
+class DualAuthAndRankingPrivacyTest(TestCase):
+    """Tests for dual Guest + Permanent Email auth, guest upgrade, email login, and zero-email Ranking privacy."""
+
+    def test_permanent_email_register_login_duplicate_check_and_ranking_privacy(self) -> None:
+        c_perm = APIClient()
+        c_other = APIClient()
+
+        # 1. Register permanent account with Name + Email + Password (no username required)
+        reg = c_perm.post(
+            "/api/auth/register/",
+            {
+                "display_name": "SumanChampion",
+                "email": "Suman.Private@Example.com",
+                "password": "StrongPassword123!",
+            },
+            format="json",
+        )
+        self.assertEqual(reg.status_code, 201, reg.data)
+        self.assertFalse(reg.data["profile"]["is_guest"])
+        self.assertEqual(reg.data["profile"]["display_name"], "SumanChampion")
+        self.assertEqual(reg.data["profile"]["email"], "suman.private@example.com")
+
+        # 2. Duplicate email (case-insensitive) is rejected with 409
+        dup = c_other.post(
+            "/api/auth/register/",
+            {
+                "display_name": "AnotherPlayer",
+                "email": "suman.private@example.com",
+                "password": "StrongPassword123!",
+            },
+            format="json",
+        )
+        self.assertEqual(dup.status_code, 409)
+
+        # 3. Login with Email + Password works
+        login = c_perm.post(
+            "/api/auth/login/",
+            {"email": "SUMAN.PRIVATE@example.com", "password": "StrongPassword123!"},
+            format="json",
+        )
+        self.assertEqual(login.status_code, 200, login.data)
+        self.assertEqual(login.data["profile"]["display_name"], "SumanChampion")
+        self.assertEqual(login.data["profile"]["email"], "suman.private@example.com")
+        username = login.data["profile"]["username"]
+
+        # 4. Guest account creation + in-place upgrade to permanent email account
+        g_res = c_other.post("/api/auth/guest/", {"display_name": "TempGuest"}, format="json")
+        self.assertEqual(g_res.status_code, 201)
+        guest_id = g_res.data["profile"]["id"]
+        c_other.credentials(HTTP_AUTHORIZATION=f"Token {g_res.data['token']}")
+
+        up_res = c_other.post(
+            "/api/auth/register/",
+            {
+                "display_name": "UpgradedPro",
+                "email": "upgraded.pro@example.com",
+                "password": "StrongPassword123!",
+                "upgrade_guest": True,
+            },
+            format="json",
+        )
+        self.assertEqual(up_res.status_code, 201, up_res.data)
+        self.assertEqual(up_res.data["profile"]["id"], guest_id)
+        self.assertFalse(up_res.data["profile"]["is_guest"])
+        self.assertEqual(up_res.data["profile"]["email"], "upgraded.pro@example.com")
+        c_other.credentials(HTTP_AUTHORIZATION=f"Token {up_res.data['token']}")
+
+        # 5. Strict Privacy: Public Leaderboard & Public Player Profile NEVER expose email
+        lb = c_other.get("/api/auth/leaderboard/?period=global")
+        self.assertEqual(lb.status_code, 200)
+        lb_text = str(lb.data)
+        self.assertNotIn("suman.private@example.com", lb_text)
+        self.assertNotIn("upgraded.pro@example.com", lb_text)
+        for entry in lb.data.get("entries", []):
+            self.assertNotIn("email", entry)
+
+        pub_profile = c_other.get(f"/api/auth/players/{username}/")
+        self.assertEqual(pub_profile.status_code, 200)
+        self.assertNotIn("email", pub_profile.data["profile"])
+        self.assertNotIn("suman.private@example.com", str(pub_profile.data))
+
+

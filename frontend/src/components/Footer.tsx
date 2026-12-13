@@ -101,14 +101,30 @@ export const Footer: React.FC<FooterProps> = ({ serverHealthy, onNavigate }) => 
 
           <div className="space-y-2">
             <h3 className="text-[11px] font-bold uppercase tracking-wider text-[var(--pc-text)]">
-              Legal & Support
+              Legal &amp; Support
             </h3>
             <div className="space-y-1.5">
               {linkBtn('Privacy Policy', 'privacy')}
               {linkBtn('Terms of Service', 'terms')}
               {linkBtn('Fair Play Policy', 'fair-play')}
-              {linkBtn('Contact', 'contact')}
+              {linkBtn('Contact & Feature Requests', 'contact')}
               {linkBtn('Report a Problem', 'report')}
+              <a
+                href="mailto:sumanofficial.dev@gmail.com"
+                data-testid="footer-support-email"
+                className="block pt-1 text-xs font-medium text-[#A78BFA] transition hover:underline"
+              >
+                sumanofficial.dev@gmail.com
+              </a>
+              <a
+                href="https://instagram.com/__suman._.007"
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="footer-support-instagram"
+                className="block text-xs font-medium text-[#22D3EE] transition hover:underline"
+              >
+                Instagram: @__suman._.007
+              </a>
             </div>
           </div>
         </div>

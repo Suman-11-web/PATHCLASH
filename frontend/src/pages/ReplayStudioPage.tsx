@@ -23,11 +23,13 @@ import { GameBoard } from '../components/GameBoard';
 import { applyMove, getAllShortestDistances } from '../game-engine';
 import type { GameState } from '../game-engine/types';
 import { api, type ReplayBundleDTO } from '../services/api';
+import { copyToClipboard } from '../services/debug';
 import { useAuthStore } from '../stores/useAuthStore';
 
 interface ReplayStudioPageProps {
   matchId: string | null;
   localReplay?: ReplayBundleDTO | null;
+  autoAnalyze?: boolean;
   onBack: () => void;
   onOpenProfile?: (username: string) => void;
 }
@@ -49,6 +51,7 @@ const SPEEDS = [
 export const ReplayStudioPage: React.FC<ReplayStudioPageProps> = ({
   matchId,
   localReplay = null,
+  autoAnalyze = true,
   onBack,
   onOpenProfile,
 }) => {
@@ -62,9 +65,15 @@ export const ReplayStudioPage: React.FC<ReplayStudioPageProps> = ({
   const [speedIdx, setSpeedIdx] = useState(1);
   const [rotated, setRotated] = useState(false);
   const [showPaths, setShowPaths] = useState(true);
-  const [showAnalysis, setShowAnalysis] = useState(true);
+  const [showAnalysis, setShowAnalysis] = useState(autoAnalyze);
+  const [analysisRequested, setAnalysisRequested] = useState(autoAnalyze);
   const [copiedLink, setCopiedLink] = useState(false);
   const [togglingPrivacy, setTogglingPrivacy] = useState(false);
+
+  useEffect(() => {
+    setShowAnalysis(autoAnalyze);
+    setAnalysisRequested(autoAnalyze);
+  }, [autoAnalyze, matchId, localReplay?.id]);
 
   useEffect(() => {
     if (localReplay) {
@@ -120,7 +129,7 @@ export const ReplayStudioPage: React.FC<ReplayStudioPageProps> = ({
 
   const [analysis, setAnalysis] = useState<MatchAnalysisReport | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
-  const [analysisCancelled, setAnalysisCancelled] = useState(false);
+  const [analysisCancelled, setAnalysisCancelled] = useState(!autoAnalyze);
   const workerRef = React.useRef<Worker | null>(null);
 
   const cancelWorkerAnalysis = () => {
@@ -131,9 +140,10 @@ export const ReplayStudioPage: React.FC<ReplayStudioPageProps> = ({
   };
 
   useEffect(() => {
-    if (!replay || isFourPlayer || replay.status === 'playing') {
+    if (!replay || isFourPlayer || replay.status === 'playing' || !analysisRequested) {
       setAnalysis(null);
       setAnalyzing(false);
+      if (!analysisRequested) setAnalysisCancelled(true);
       return;
     }
     const initial = { ...replay.initial_state, moveHistory: [] };
@@ -176,7 +186,7 @@ export const ReplayStudioPage: React.FC<ReplayStudioPageProps> = ({
       setAnalysis(analyzeMatchReplay(initial, replay.moves));
       setAnalyzing(false);
     }
-  }, [replay, isFourPlayer]);
+  }, [replay, isFourPlayer, analysisRequested]);
 
   const maxPly = replay?.moves.length ?? 0;
 
@@ -226,12 +236,14 @@ export const ReplayStudioPage: React.FC<ReplayStudioPageProps> = ({
     }
   };
 
-  const handleCopyShareLink = () => {
+  const handleCopyShareLink = async () => {
     if (!replay) return;
     const url = `${window.location.origin}${window.location.pathname}?replay=${replay.id}`;
-    navigator.clipboard?.writeText(url).catch(() => {});
-    setCopiedLink(true);
-    window.setTimeout(() => setCopiedLink(false), 1800);
+    const ok = await copyToClipboard(url);
+    if (ok) {
+      setCopiedLink(true);
+      window.setTimeout(() => setCopiedLink(false), 1800);
+    }
   };
 
   const fallbackStates = useMemo<GameState[]>(() => {
@@ -359,11 +371,22 @@ export const ReplayStudioPage: React.FC<ReplayStudioPageProps> = ({
           )}
           <button
             type="button"
-            onClick={() => setShowAnalysis((v) => !v)}
+            onClick={() => {
+              if (!analysisRequested && !isFourPlayer) {
+                setAnalysisRequested(true);
+                setShowAnalysis(true);
+              } else {
+                setShowAnalysis((v) => !v);
+              }
+            }}
             className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--pc-border)] bg-[var(--pc-surface)] px-3 py-2 text-xs font-semibold text-[var(--pc-text-muted)] hover:text-[var(--pc-text)]"
           >
-            {showAnalysis ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-            {showAnalysis ? 'Hide Analysis' : 'Show Analysis'}
+            {showAnalysis && analysisRequested ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+            {!analysisRequested && !isFourPlayer
+              ? 'Run AI Analysis'
+              : showAnalysis
+                ? 'Hide Analysis'
+                : 'Show Analysis'}
           </button>
         </div>
       </div>

@@ -94,8 +94,45 @@ PATHCLASH_PRESENCE_WRITE_THROTTLE_SEC = int(
     os.environ.get("PATHCLASH_PRESENCE_WRITE_THROTTLE_SEC", "20")
 )
 PATHCLASH_ROOM_EXPIRY_MINUTES = int(os.environ.get("PATHCLASH_ROOM_EXPIRY_MINUTES", "15"))
+PATHCLASH_ROOM_DISCONNECT_SEC = int(os.environ.get("PATHCLASH_ROOM_DISCONNECT_SEC", "12"))
+PATHCLASH_ROOM_RECONNECT_GRACE_SEC = int(os.environ.get("PATHCLASH_ROOM_RECONNECT_GRACE_SEC", "35"))
+PATHCLASH_ROOM_START_COUNTDOWN_SEC = int(os.environ.get("PATHCLASH_ROOM_START_COUNTDOWN_SEC", "0"))
 PATHCLASH_MATCH_ABANDON_MINUTES = int(os.environ.get("PATHCLASH_MATCH_ABANDON_MINUTES", "15"))
 PATHCLASH_QUEUE_EXPIRY_MINUTES = int(os.environ.get("PATHCLASH_QUEUE_EXPIRY_MINUTES", "5"))
+PATHCLASH_QUEUE_HEARTBEAT_SEC = int(os.environ.get("PATHCLASH_QUEUE_HEARTBEAT_SEC", "20"))
+
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "pathclash": {
+            "format": "[%(asctime)s] %(levelname)s %(name)s: %(message)s",
+        },
+    },
+    "handlers": {
+        "console": {
+            "class": "logging.StreamHandler",
+            "formatter": "pathclash",
+        },
+    },
+    "loggers": {
+        "pathclash.matchmaking": {
+            "handlers": ["console"],
+            "level": "DEBUG" if DEBUG else "INFO",
+            "propagate": False,
+        },
+        "pathclash.games": {
+            "handlers": ["console"],
+            "level": "DEBUG" if DEBUG else "INFO",
+            "propagate": False,
+        },
+        "django.request": {
+            "handlers": ["console"],
+            "level": "WARNING",
+            "propagate": False,
+        },
+    },
+}
 
 # Static files (WhiteNoise for PythonAnywhere / WSGI)
 STORAGES = {

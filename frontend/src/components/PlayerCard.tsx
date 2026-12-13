@@ -1,6 +1,6 @@
 import React from 'react';
 import { Bot, Clock, GripHorizontal, User } from 'lucide-react';
-import type { PlayerState } from '../game-engine/types';
+import type { PlayerState, WallOrientation } from '../game-engine/types';
 
 interface PlayerCardProps {
   player: PlayerState;
@@ -14,7 +14,7 @@ interface PlayerCardProps {
   color: string;
   compact?: boolean;
   canDragWall?: boolean;
-  onStartWallDrag?: (e: React.PointerEvent) => void;
+  onStartWallDrag?: (e: React.PointerEvent, orientation?: WallOrientation) => void;
 }
 
 function formatClock(ms: number): string {
@@ -138,10 +138,10 @@ export const PlayerCard: React.FC<PlayerCardProps> = ({
         )}
       </div>
 
-      {/* Visual wall inventory bars (draggable when it's this player's turn) */}
+      {/* Visual wall inventory bars */}
       <div
         data-testid={draggable ? 'draggable-wall-inventory' : undefined}
-        onPointerDown={draggable ? onStartWallDrag : undefined}
+        onPointerDown={draggable ? (e) => onStartWallDrag?.(e, 'H') : undefined}
         title={draggable ? 'Drag a barricade onto the board to place' : undefined}
         className={`mt-2 flex items-center justify-between gap-2 rounded-lg transition ${
           draggable
@@ -171,6 +171,38 @@ export const PlayerCard: React.FC<PlayerCardProps> = ({
           {player.wallsRemaining}/{maxWalls}
         </span>
       </div>
+
+      {/* Explicit draggable Horizontal & Vertical barricade controls for the active player */}
+      {draggable && (
+        <div className="mt-2 grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            data-testid="drag-wall-h"
+            onPointerDown={(e) => onStartWallDrag?.(e, 'H')}
+            className="flex touch-none select-none cursor-grab items-center justify-center gap-2 rounded-lg border border-[var(--pc-border)] bg-[var(--pc-bg)]/65 px-2.5 py-1.5 text-[11px] font-semibold text-[var(--pc-text)] transition hover:border-[#22D3EE]/60 hover:bg-[var(--pc-bg)] active:cursor-grabbing"
+            title="Drag a horizontal barricade onto the board (press R to rotate)"
+          >
+            <span
+              className="inline-block h-1.5 w-6 rounded-full"
+              style={{ backgroundColor: color }}
+            />
+            <span>Drag H-Wall</span>
+          </button>
+          <button
+            type="button"
+            data-testid="drag-wall-v"
+            onPointerDown={(e) => onStartWallDrag?.(e, 'V')}
+            className="flex touch-none select-none cursor-grab items-center justify-center gap-2 rounded-lg border border-[var(--pc-border)] bg-[var(--pc-bg)]/65 px-2.5 py-1.5 text-[11px] font-semibold text-[var(--pc-text)] transition hover:border-[#22D3EE]/60 hover:bg-[var(--pc-bg)] active:cursor-grabbing"
+            title="Drag a vertical barricade onto the board (press R to rotate)"
+          >
+            <span
+              className="inline-block h-4 w-1.5 rounded-full"
+              style={{ backgroundColor: color }}
+            />
+            <span>Drag V-Wall</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 };

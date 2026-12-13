@@ -1,4 +1,5 @@
 import type { GameState, MoveAction } from '../game-engine/types';
+import { debugLog } from './debug';
 
 export interface DivisionDTO {
   id: string;
@@ -17,6 +18,7 @@ export interface PlayerProfileDTO {
   id: number;
   username: string;
   display_name: string;
+  email?: string | null;
   is_guest: boolean;
   avatar_color: string;
   elo_rating: number;
@@ -139,9 +141,16 @@ export interface PuzzleAttemptResultDTO {
   stats: PuzzleStatsDTO;
 }
 
+export type RoomMemberStatus = 'JOINED' | 'READY' | 'TEMPORARILY_DISCONNECTED' | 'LEFT';
+
+export type RoomState = 'WAITING' | 'READY' | 'STARTING' | 'STARTED' | 'CANCELLED' | 'EXPIRED';
+
 export interface RoomParticipantDTO {
   seat: number;
   is_ready: boolean;
+  member_status?: RoomMemberStatus;
+  is_host?: boolean;
+  last_heartbeat_at?: string;
   profile: PlayerProfileDTO;
 }
 
@@ -150,17 +159,64 @@ export interface RoomDTO {
   code: string;
   mode: 'quick' | 'ranked' | 'friend' | 'four_player' | 'tournament';
   player_count: number;
-  status: 'waiting' | 'active' | 'finished';
+  status: 'waiting' | 'ready' | 'starting' | 'started' | 'cancelled' | 'expired' | 'active' | 'finished';
+  room_state?: RoomState;
+  room_version?: number;
   board_size: 7 | 9 | 11;
   walls_per_player: number;
   time_control_sec: number;
   increment_sec: number;
   is_public: boolean;
+  host_id?: number;
   host_username: string;
+  host_display_name?: string;
+  previous_host_name?: string | null;
+  host_migrated_at?: string | null;
+  start_countdown_until?: string | null;
+  occupied_seats?: number;
+  ready_count?: number;
   participants: RoomParticipantDTO[];
   active_match_id: string | null;
   viewer_joined: boolean;
+  viewer_is_host?: boolean;
   created_at: string;
+}
+
+export interface RematchStateDTO {
+  id: string | null;
+  status: 'none' | 'pending' | 'accepted' | 'declined' | 'cancelled' | 'expired';
+  requested_by_seat: number | null;
+  accepted_seats: number[];
+  required_seats: number[];
+  declined_by_seat: number | null;
+  expires_at: string | null;
+  timeout_sec: number;
+  resulting_match_id: string | null;
+  can_request: boolean;
+  opponent_disconnected: boolean;
+}
+
+export interface TournamentContextDTO {
+  tournament_id: string;
+  tournament_title: string;
+  round_number: number;
+  format: 'single_elimination' | 'round_robin';
+  tournament_status: 'registration' | 'active' | 'finished';
+  viewer_outcome: 'champion' | 'advanced' | 'eliminated' | 'won_round' | 'lost_round' | 'completed' | null;
+  champion_name: string | null;
+}
+
+export interface RatingChangeDTO {
+  rating_before: number;
+  rating_after: number;
+  delta: number;
+}
+
+export interface UnlockedAchievementDTO {
+  code: string;
+  title: string;
+  description: string;
+  icon: string;
 }
 
 export interface OnlineMatchDTO {
@@ -168,7 +224,7 @@ export interface OnlineMatchDTO {
   room_code: string | null;
   mode: 'quick' | 'ranked' | 'friend' | 'four_player' | 'tournament';
   player_count?: number;
-  status: 'playing' | 'finished';
+  status: 'playing' | 'finished' | 'abandoned' | 'cancelled';
   board_size: 7 | 9 | 11;
   walls_per_player: number;
   time_control_sec: number;
@@ -182,12 +238,19 @@ export interface OnlineMatchDTO {
   draw_offered_by_seat: number | null;
   rematch_requested_by_seat: number | null;
   rematch_match_id: string | null;
+  rematch?: RematchStateDTO;
   winner_seat: number | null;
   win_reason: string | null;
   is_public_replay?: boolean;
   spectator_count?: number;
   state_checksum?: string;
+  barricades_used?: number[];
+  rating_changes?: Record<string, RatingChangeDTO> | null;
+  unlocked_achievements?: UnlockedAchievementDTO[];
+  tournament_context?: TournamentContextDTO | null;
   created_at: string;
+  finished_at?: string | null;
+  duration_sec?: number | null;
 }
 
 export interface LiveMatchSummaryDTO {
@@ -221,13 +284,29 @@ export interface MatchHistoryItemDTO {
 
 export interface LobbyStatsDTO {
   online_players: number;
-  players_in_game?: number;
+  players_in_game: number;
   active_matches_count: number;
-  players_searching?: number;
+  waiting_rooms_count?: number;
+  players_searching: number;
+  spectators_count?: number;
   open_rooms_total?: number;
   live_matches_total?: number;
   open_rooms: RoomDTO[];
   live_matches: LiveMatchSummaryDTO[];
+}
+
+export interface ActiveSessionDTO {
+  active_match: OnlineMatchDTO | null;
+  active_match_id?: string | null;
+  active_match_mode?: string | null;
+  active_room: RoomDTO | null;
+  active_ticket?: MatchmakingTicketDTO | null;
+}
+
+export interface HealthStatusDTO {
+  status: string;
+  service: string;
+  database: string;
 }
 
 export interface MatchmakingTicketDTO {
@@ -353,12 +432,16 @@ async function request<T>(
       (typeof data === 'object' && data && ('error' in data || 'detail' in data)
         ? String((data as { error?: string; detail?: string }).error || (data as { detail?: string }).detail)
         : null) || `Request failed (${res.status})`;
+    debugLog('api', 'error', { method: options.method ?? 'GET', path, status: res.status, msg });
     throw new APIError(msg, res.status, data);
   }
   return data as T;
 }
 
 export const api = {
+  // System health
+  health: () => request<HealthStatusDTO>('/health/'),
+
   // Auth
   register: (username: string, password: string, display_name?: string) =>
     request<{ token: string; profile: PlayerProfileDTO }>('/auth/register/', {
@@ -366,10 +449,28 @@ export const api = {
       body: { username, password, display_name: display_name || username },
     }),
 
-  login: (username: string, password: string) =>
+  registerWithEmail: (
+    payload: {
+      display_name: string;
+      email: string;
+      password: string;
+      avatar_color?: string;
+      upgrade_guest?: boolean;
+    },
+    token?: string | null
+  ) =>
+    request<{ token: string; profile: PlayerProfileDTO }>('/auth/register/', {
+      method: 'POST',
+      token,
+      body: payload,
+    }),
+
+  login: (identifier: string, password: string) =>
     request<{ token: string; profile: PlayerProfileDTO }>('/auth/login/', {
       method: 'POST',
-      body: { username, password },
+      body: identifier.includes('@')
+        ? { email: identifier, password }
+        : { username: identifier, password },
     }),
 
   createGuest: (display_name?: string) =>
@@ -462,6 +563,9 @@ export const api = {
     return request<LobbyStatsDTO>(`/games/lobby/${qs}`, { token, signal: opts?.signal });
   },
 
+  activeSession: (token: string) =>
+    request<ActiveSessionDTO>('/games/active-session/', { token }),
+
   createRoom: (
     token: string,
     payload: {
@@ -480,11 +584,29 @@ export const api = {
     request<{ room: RoomDTO }>(`/games/rooms/${encodeURIComponent(code)}/`, { token }),
 
   joinRoom: (code: string, token: string) =>
-    request<{ room: RoomDTO }>(`/games/rooms/${encodeURIComponent(code)}/join/`, {
+    request<{ room: RoomDTO; match?: OnlineMatchDTO }>(`/games/rooms/${encodeURIComponent(code)}/join/`, {
       method: 'POST',
       token,
       body: {},
     }),
+
+  leaveRoom: (code: string, token: string) =>
+    request<{ room: RoomDTO | null; left: boolean; room_closed: boolean; host_migrated_to: string | null }>(
+      `/games/rooms/${encodeURIComponent(code)}/leave/`,
+      { method: 'POST', token, body: {} }
+    ),
+
+  heartbeatRoom: (code: string, token: string) =>
+    request<{ room: RoomDTO; match?: OnlineMatchDTO }>(
+      `/games/rooms/${encodeURIComponent(code)}/heartbeat/`,
+      { method: 'POST', token, body: {} }
+    ),
+
+  startRoom: (code: string, token: string) =>
+    request<{ room: RoomDTO; match?: OnlineMatchDTO }>(
+      `/games/rooms/${encodeURIComponent(code)}/start/`,
+      { method: 'POST', token, body: {} }
+    ),
 
   setRoomReady: (code: string, is_ready: boolean, token: string) =>
     request<{ room: RoomDTO; match?: OnlineMatchDTO }>(
@@ -522,11 +644,21 @@ export const api = {
     >(`/games/matches/${matchId}/state/${qs}`, { token });
   },
 
-  submitMove: (matchId: string, action: MoveAction, expectedVersion: number, token: string) =>
+  submitMove: (
+    matchId: string,
+    action: MoveAction,
+    expectedVersion: number,
+    token: string,
+    clientActionId?: string
+  ) =>
     request<{ match: OnlineMatchDTO }>(`/games/matches/${matchId}/move/`, {
       method: 'POST',
       token,
-      body: { action, expected_version: expectedVersion },
+      body: {
+        action,
+        expected_version: expectedVersion,
+        ...(clientActionId ? { client_action_id: clientActionId } : {}),
+      },
     }),
 
   resignMatch: (matchId: string, token: string) =>
@@ -543,12 +675,19 @@ export const api = {
       body: { decision },
     }),
 
-  requestRematch: (matchId: string, token: string) =>
-    request<{ match: OnlineMatchDTO }>(`/games/matches/${matchId}/rematch/`, {
-      method: 'POST',
-      token,
-      body: {},
-    }),
+  requestRematch: (
+    matchId: string,
+    token: string,
+    action: 'request' | 'accept' | 'decline' | 'cancel' = 'request'
+  ) =>
+    request<{ match: OnlineMatchDTO; rematch_created?: boolean; message?: string }>(
+      `/games/matches/${matchId}/rematch/`,
+      {
+        method: 'POST',
+        token,
+        body: { action },
+      }
+    ),
 
   matchHistory: (token: string) =>
     request<{ matches: MatchHistoryItemDTO[] }>('/games/matches/history/', { token }),

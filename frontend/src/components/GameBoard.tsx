@@ -31,12 +31,24 @@ import {
 } from '../stores/useSettingsStore';
 import type { InputMode } from '../stores/useGameStore';
 
+export type BoardInteractionState =
+  | 'IDLE'
+  | 'PAWN_SELECTED'
+  | 'PAWN_DRAGGING'
+  | 'WALL_HOVER'
+  | 'WALL_DRAGGING'
+  | 'WALL_PENDING_CONFIRMATION'
+  | 'MOVE_SUBMITTING'
+  | 'MOVE_REJECTED';
+
 export interface ExternalWallDragState {
   active: boolean;
+  pointerId?: number;
   clientX: number;
   clientY: number;
   orientation: WallOrientation | null;
   pointerType: string;
+  cancelled?: boolean;
 }
 
 interface GameBoardProps {
@@ -48,6 +60,7 @@ interface GameBoardProps {
   onSetInputMode?: (mode: InputMode) => void;
   onUndo?: () => void;
   disabled?: boolean;
+  isSubmitting?: boolean;
   rotated?: boolean;
   errorNonce?: number;
   highlightShortestPath?: boolean;
@@ -163,12 +176,14 @@ const GameBoardInner: React.FC<GameBoardProps> = ({
   onSetInputMode,
   onUndo,
   disabled = false,
+  isSubmitting = false,
   rotated = false,
   errorNonce = 0,
   highlightShortestPath = false,
   previewOverride,
   externalWallDrag = null,
   onExternalWallDrop,
+  animatePly,
   className = 'max-w-[min(680px,calc(100vh-120px))]',
 }) => {
   const storeBoardTheme = useSettingsStore((s) => s.boardTheme);
@@ -215,23 +230,65 @@ const GameBoardInner: React.FC<GameBoardProps> = ({
   } | null>(null);
   const [kbCursor, setKbCursor] = useState<Position | null>(null);
   const [shaking, setShaking] = useState(false);
+  const lastSeenPlyRef = useRef<number>(game.ply);
+  const [newlyAnimatedPly, setNewlyAnimatedPly] = useState<number>(-1);
 
   const N = game.boardSize;
   const isFourPlayer = game.players.length === 4;
   const boardInner = N * BOARD_CELL + (N - 1) * BOARD_GAP;
   const viewSize = getBoardViewSize(N);
-  const isInteractive = !disabled && game.status === 'playing';
+  const isInteractive = !disabled && !isSubmitting && game.status === 'playing';
   const currentPlayer = game.players[game.currentPlayerIndex];
   const currentPlayerWalls = currentPlayer?.wallsRemaining ?? 0;
   const activePlayerColor = playerColors[game.currentPlayerIndex] ?? theme.p1Color;
 
+  // Track animate-once ply transitions so repeated polls never replay animations
+  useEffect(() => {
+    const targetPly = animatePly ?? game.ply;
+    if (targetPly > lastSeenPlyRef.current) {
+      lastSeenPlyRef.current = targetPly;
+      setNewlyAnimatedPly(targetPly);
+    } else if (targetPly < lastSeenPlyRef.current) {
+      lastSeenPlyRef.current = targetPly;
+      setNewlyAnimatedPly(-1);
+    }
+  }, [game.ply, animatePly]);
+
   // Clear ALL stale previews & transient drag state whenever turn, ply, mode, rotation, or status changes
   useEffect(() => {
+    if (svgRef.current) {
+      if (pawnDrag) {
+        try {
+          svgRef.current.releasePointerCapture(pawnDrag.pointerId);
+        } catch {
+          // ignore if not captured
+        }
+      }
+      if (touchWallDrag) {
+        try {
+          svgRef.current.releasePointerCapture(touchWallDrag.pointerId);
+        } catch {
+          // ignore if not captured
+        }
+      }
+    }
     setHoveredWall(null);
     setHoveredCell(null);
     setPawnDrag(null);
     setTouchWallDrag(null);
-  }, [game.ply, game.currentPlayerIndex, game.status, inputMode, rotated, disabled]);
+  }, [game.ply, game.currentPlayerIndex, game.status, inputMode, rotated, disabled, isSubmitting]);
+
+  // Window blur cleanup so no pointer drag or preview can ever get stuck
+  useEffect(() => {
+    const onBlur = () => {
+      setHoveredWall(null);
+      setHoveredCell(null);
+      setPawnDrag(null);
+      setTouchWallDrag(null);
+    };
+    window.addEventListener('blur', onBlur);
+    return () => window.removeEventListener('blur', onBlur);
+  }, []);
 
   useEffect(() => {
     if (errorNonce > 0 && !noMotion) {
@@ -284,8 +341,8 @@ const GameBoardInner: React.FC<GameBoardProps> = ({
     if (prevExternalActiveRef.current && !externalWallDrag?.active) {
       const dropped = lastExternalWallRef.current;
       lastExternalWallRef.current = null;
-      if (dropped && onExternalWallDrop) {
-        onExternalWallDrop(dropped, externalWallDrag?.pointerType === 'touch');
+      if (dropped && onExternalWallDrop && externalWallDrag && !externalWallDrag.cancelled) {
+        onExternalWallDrop(dropped, externalWallDrag.pointerType === 'touch');
       }
     }
     prevExternalActiveRef.current = Boolean(externalWallDrag?.active);
@@ -740,7 +797,18 @@ const GameBoardInner: React.FC<GameBoardProps> = ({
   }, [isInteractive, pawnDrag, activePreview, previewValidation, hoveredCell, inputMode, currentPlayer, legalPawnSet]);
 
   const patternId = `pc-tex-${boardTexture}`;
-  const isActivelyDragging = Boolean(pawnDrag || touchWallDrag || externalWallDrag?.active);
+
+  // Single explicit interaction state machine
+  const interactionState: BoardInteractionState = useMemo(() => {
+    if (isSubmitting) return 'MOVE_SUBMITTING';
+    if (shaking) return 'MOVE_REJECTED';
+    if (pawnDrag?.moved) return 'PAWN_DRAGGING';
+    if (externalWallDrag?.active || touchWallDrag) return 'WALL_DRAGGING';
+    if (pendingWall) return 'WALL_PENDING_CONFIRMATION';
+    if (hoveredWall) return 'WALL_HOVER';
+    if (pawnDrag) return 'PAWN_SELECTED';
+    return 'IDLE';
+  }, [isSubmitting, shaking, pawnDrag, externalWallDrag, touchWallDrag, pendingWall, hoveredWall]);
 
   return (
     <div
@@ -748,6 +816,8 @@ const GameBoardInner: React.FC<GameBoardProps> = ({
       onKeyDown={handleKeyDown}
       onMouseLeave={handleSvgPointerLeave}
       aria-label="PathClash Game Board"
+      data-testid="game-board"
+      data-interaction-state={interactionState}
       className={`relative mx-auto w-full aspect-square select-none rounded-2xl outline-none focus-visible:ring-2 focus-visible:ring-[#8B5CF6] ${className} ${
         shaking ? 'animate-pc-shake' : ''
       }`}
@@ -769,12 +839,13 @@ const GameBoardInner: React.FC<GameBoardProps> = ({
         onPointerDown={handleSvgPointerDown}
         onPointerUp={handleSvgPointerUp}
         onPointerCancel={handleSvgPointerCancel}
+        onLostPointerCapture={handleSvgPointerCancel}
         onPointerLeave={handleSvgPointerLeave}
         className={`h-full w-full rounded-2xl shadow-2xl ${boardCursorClass}`}
         style={{
           backgroundColor: highContrast ? '#02040A' : theme.boardBg,
           border: `${highContrast ? '2.5px' : '1.5px'} solid ${highContrast ? '#FFFFFF' : theme.boardBorder}`,
-          touchAction: isActivelyDragging || inputMode !== 'pawn' ? 'none' : 'pan-y',
+          touchAction: isInteractive ? 'none' : 'pan-y',
         }}
       >
         <defs>
@@ -948,6 +1019,7 @@ const GameBoardInner: React.FC<GameBoardProps> = ({
             lastMove.action.wall.row === w.row &&
             lastMove.action.wall.col === w.col &&
             lastMove.action.wall.orientation === w.orientation;
+          const shouldPop = isLatest && newlyAnimatedPly === game.ply;
           const ownerColor =
             typeof w.placedBy === 'number' ? playerColors[w.placedBy] : '#8B5CF6';
 
@@ -961,7 +1033,7 @@ const GameBoardInner: React.FC<GameBoardProps> = ({
                 isLatest ? ownerColor : theme.wallStroke,
                 1,
                 isLatest,
-                isLatest
+                shouldPop
               )}
             </g>
           );

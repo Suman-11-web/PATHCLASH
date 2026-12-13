@@ -11,6 +11,7 @@ import type {
 import type { MoveAction, WallOrientation } from '../game-engine/types';
 import type { InputMode } from './useGameStore';
 import { soundManager } from '../services/sound';
+import { debugLog } from '../services/debug';
 import { useAuthStore } from './useAuthStore';
 
 interface OnlineStoreState {
@@ -22,6 +23,7 @@ interface OnlineStoreState {
 
   // Matchmaking & Private room state
   ticket: MatchmakingTicketDTO | null;
+  queueJoining: boolean;
   room: RoomDTO | null;
 
   // Active online / spectator match
@@ -40,7 +42,7 @@ interface OnlineStoreState {
   fetchLeaderboard: () => Promise<void>;
   fetchHistory: () => Promise<void>;
 
-  startQueue: (mode: 'quick' | 'ranked' | 'four_player', timeSec: number, incSec: number) => Promise<boolean>;
+  startQueue: (mode: 'quick' | 'ranked' | 'four_player', timeSec: number, incSec: number) => Promise<string | null>;
   pollQueue: () => Promise<string | null>;
   cancelQueue: () => Promise<void>;
 
@@ -55,8 +57,11 @@ interface OnlineStoreState {
   }) => Promise<RoomDTO | null>;
   joinRoomByCode: (code: string) => Promise<RoomDTO | null>;
   pollRoom: () => Promise<string | null>;
+  heartbeatRoom: () => Promise<string | null>;
   toggleReady: (ready: boolean) => Promise<string | null>;
-  leaveRoom: () => void;
+  startRoomNow: () => Promise<string | null>;
+  leaveRoom: () => Promise<void>;
+  checkActiveSession: () => Promise<{ matchId: string | null; roomCode: string | null }>;
 
   loadMatch: (matchId: string) => Promise<boolean>;
   pollMatch: () => Promise<void>;
@@ -64,7 +69,10 @@ interface OnlineStoreState {
   confirmPendingWall: () => Promise<boolean>;
   resignOnline: () => Promise<void>;
   sendDrawDecision: (decision: 'offer' | 'accept' | 'decline') => Promise<void>;
-  requestRematch: () => Promise<void>;
+  requestRematch: (action?: 'request' | 'accept' | 'decline' | 'cancel') => Promise<void>;
+  acceptRematch: () => Promise<void>;
+  declineRematch: () => Promise<void>;
+  cancelRematch: () => Promise<void>;
   leaveMatch: () => void;
 
   setInputMode: (mode: InputMode) => void;
@@ -79,6 +87,7 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
   leaderboard: [],
   history: [],
   ticket: null,
+  queueJoining: false,
   room: null,
   match: null,
   clocksMs: [0, 0],
@@ -124,6 +133,12 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
   },
 
   startQueue: async (mode, timeSec, incSec) => {
+    if (get().queueJoining) {
+      debugLog('matchmaking', 'startQueue_ignored_in_flight', { mode, timeSec, incSec });
+      return null;
+    }
+    set({ queueJoining: true, errorToast: null });
+
     const auth = useAuthStore.getState();
     let token = auth.token;
     if (!token) {
@@ -131,35 +146,57 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
     }
     if (!token) {
       set((s) => ({
+        queueJoining: false,
         errorToast: 'Unable to start a matchmaking session. Please check your connection and try again.',
         errorNonce: s.errorNonce + 1,
       }));
-      return false;
+      return null;
     }
 
     try {
+      debugLog('matchmaking', 'startQueue_request', { mode, timeSec, incSec });
       const res = await api.joinQueue(token, {
         mode,
         time_control_sec: timeSec,
         increment_sec: incSec,
       });
       if (res.ticket.status === 'matched' && res.ticket.match) {
+        debugLog('matchmaking', 'startQueue_matched_immediately', {
+          matchId: res.ticket.match.id,
+          viewerSeat: res.ticket.match.viewer_seat,
+          players: res.ticket.match.players.map((p) => p.display_name),
+        });
         set({
           ticket: null,
+          room: null,
+          queueJoining: false,
           match: res.ticket.match,
           clocksMs: res.ticket.match.clocks_ms,
+          lastAnimatedPly: res.ticket.match.state.ply,
+          inputMode: 'pawn',
+          pendingWall: null,
+          reconnecting: false,
+          backendOnline: true,
           errorToast: null,
         });
-        return true;
+        return res.ticket.match.id;
       }
-      set({ ticket: res.ticket, errorToast: null });
-      return true;
+      debugLog('matchmaking', 'startQueue_searching', {
+        ticketId: res.ticket.id,
+        mode: res.ticket.mode,
+      });
+      set({ ticket: res.ticket, queueJoining: false, errorToast: null });
+      return null;
     } catch (err) {
+      debugLog('matchmaking', 'startQueue_failed', {
+        error: err instanceof Error ? err.message : String(err),
+      });
       set((s) => ({
+        queueJoining: false,
         errorToast: err instanceof Error ? err.message : 'Matchmaking failed.',
         errorNonce: s.errorNonce + 1,
       }));
-      return false;
+      return null;
     }
   },
 
@@ -170,20 +207,38 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
     try {
       const res = await api.pollQueue(ticket.id, token);
       if (res.ticket.status === 'matched' && res.ticket.match) {
+        debugLog('matchmaking', 'pollQueue_matched', {
+          ticketId: ticket.id,
+          matchId: res.ticket.match.id,
+          viewerSeat: res.ticket.match.viewer_seat,
+          players: res.ticket.match.players.map((p) => p.display_name),
+        });
         set({
           ticket: null,
+          room: null,
           match: res.ticket.match,
           clocksMs: res.ticket.match.clocks_ms,
+          lastAnimatedPly: res.ticket.match.state.ply,
+          inputMode: 'pawn',
+          pendingWall: null,
+          reconnecting: false,
+          backendOnline: true,
+          errorToast: null,
         });
         return res.ticket.match.id;
       }
       if (res.ticket.status === 'cancelled') {
+        debugLog('matchmaking', 'pollQueue_cancelled_by_server', { ticketId: ticket.id });
         set({ ticket: null });
         return null;
       }
       set({ ticket: res.ticket });
       return null;
-    } catch {
+    } catch (err) {
+      debugLog('matchmaking', 'pollQueue_error', {
+        ticketId: ticket.id,
+        error: err instanceof Error ? err.message : String(err),
+      });
       return null;
     }
   },
@@ -191,8 +246,9 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
   cancelQueue: async () => {
     const { ticket } = get();
     const token = useAuthStore.getState().token;
-    set({ ticket: null });
+    set({ ticket: null, queueJoining: false });
     if (ticket && token) {
+      debugLog('matchmaking', 'cancelQueue', { ticketId: ticket.id });
       await api.cancelQueue(ticket.id, token).catch(() => undefined);
     }
   },
@@ -202,6 +258,7 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
     if (!token) return null;
     try {
       const res = await api.createRoom(token, opts);
+      debugLog('room', 'created', { code: res.room.code, mode: res.room.mode });
       set({ room: res.room, errorToast: null });
       return res.room;
     } catch (err) {
@@ -220,7 +277,20 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
     if (!token) return null;
     try {
       const res = await api.joinRoom(clean, token);
-      set({ room: res.room, errorToast: null });
+      debugLog('room', 'joined', { code: res.room.code, hasMatch: Boolean(res.match) });
+      if (res.match) {
+        set({
+          room: res.room,
+          match: res.match,
+          clocksMs: res.match.clocks_ms,
+          lastAnimatedPly: res.match.state.ply,
+          inputMode: 'pawn',
+          pendingWall: null,
+          errorToast: null,
+        });
+      } else {
+        set({ room: res.room, errorToast: null });
+      }
       return res.room;
     } catch (err) {
       set((s) => ({
@@ -237,8 +307,42 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
     const token = useAuthStore.getState().token;
     try {
       const res = await api.getRoom(room.code, token);
-      set({ room: res.room });
-      if (res.room.status === 'active' && res.room.active_match_id) {
+      set({ room: res.room, backendOnline: true });
+      const isStarted =
+        res.room.status === 'started' ||
+        res.room.status === 'active' ||
+        res.room.room_state === 'STARTED';
+      if (isStarted && res.room.active_match_id) {
+        await get().loadMatch(res.room.active_match_id);
+        return res.room.active_match_id;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  },
+
+  heartbeatRoom: async () => {
+    const { room } = get();
+    const token = useAuthStore.getState().token;
+    if (!room || !token) return null;
+    try {
+      const res = await api.heartbeatRoom(room.code, token);
+      set({ room: res.room, backendOnline: true });
+      if (res.match) {
+        set({
+          match: res.match,
+          clocksMs: res.match.clocks_ms,
+          lastAnimatedPly: res.match.state.ply,
+          room: null,
+        });
+        return res.match.id;
+      }
+      const isStarted =
+        res.room.status === 'started' ||
+        res.room.status === 'active' ||
+        res.room.room_state === 'STARTED';
+      if (isStarted && res.room.active_match_id) {
         await get().loadMatch(res.room.active_match_id);
         return res.room.active_match_id;
       }
@@ -259,9 +363,18 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
         set({
           match: res.match,
           clocksMs: res.match.clocks_ms,
+          lastAnimatedPly: res.match.state.ply,
           room: null,
         });
         return res.match.id;
+      }
+      const isStarted =
+        res.room.status === 'started' ||
+        res.room.status === 'active' ||
+        res.room.room_state === 'STARTED';
+      if (isStarted && res.room.active_match_id) {
+        await get().loadMatch(res.room.active_match_id);
+        return res.room.active_match_id;
       }
       return null;
     } catch (err) {
@@ -273,7 +386,83 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
     }
   },
 
-  leaveRoom: () => set({ room: null }),
+  startRoomNow: async () => {
+    const { room } = get();
+    const token = useAuthStore.getState().token;
+    if (!room || !token) return null;
+    try {
+      const res = await api.startRoom(room.code, token);
+      set({ room: res.room });
+      if (res.match) {
+        set({
+          match: res.match,
+          clocksMs: res.match.clocks_ms,
+          lastAnimatedPly: res.match.state.ply,
+          room: null,
+        });
+        return res.match.id;
+      }
+      return null;
+    } catch (err) {
+      set((s) => ({
+        errorToast: err instanceof Error ? err.message : 'Could not start room.',
+        errorNonce: s.errorNonce + 1,
+      }));
+      return null;
+    }
+  },
+
+  leaveRoom: async () => {
+    const { room } = get();
+    const token = useAuthStore.getState().token;
+    set({ room: null });
+    if (room && token) {
+      try {
+        await api.leaveRoom(room.code, token);
+      } catch {
+        // Best-effort server leave; disconnect grace also reconciles
+      }
+    }
+  },
+
+  checkActiveSession: async () => {
+    const token = useAuthStore.getState().token;
+    if (!token) return { matchId: null, roomCode: null };
+    try {
+      const res = await api.activeSession(token);
+      if (res.active_match) {
+        debugLog('session', 'recovered_active_match', { matchId: res.active_match.id });
+        set({
+          match: res.active_match,
+          clocksMs: res.active_match.clocks_ms,
+          lastAnimatedPly: res.active_match.state.ply,
+          room: null,
+          ticket: null,
+          inputMode: 'pawn',
+          pendingWall: null,
+          backendOnline: true,
+        });
+        return { matchId: res.active_match.id, roomCode: null };
+      }
+      if (res.active_match_id) {
+        debugLog('session', 'loading_active_match_by_id', { matchId: res.active_match_id });
+        const loaded = await get().loadMatch(res.active_match_id);
+        if (loaded) return { matchId: res.active_match_id, roomCode: null };
+      }
+      if (res.active_room) {
+        debugLog('session', 'recovered_active_room', { code: res.active_room.code });
+        set({ room: res.active_room, backendOnline: true });
+        return { matchId: null, roomCode: res.active_room.code };
+      }
+      if (res.active_ticket && res.active_ticket.status === 'searching') {
+        debugLog('session', 'recovered_active_ticket', { ticketId: res.active_ticket.id });
+        set({ ticket: res.active_ticket, backendOnline: true });
+      }
+      return { matchId: null, roomCode: null };
+    } catch {
+      return { matchId: null, roomCode: null };
+    }
+  },
 
   loadMatch: async (matchId) => {
     const token = useAuthStore.getState().token;
@@ -326,7 +515,7 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
         return;
       }
 
-      // Auto-follow into rematch if both players accepted
+      // Auto-follow into rematch if all participants accepted
       if (nextMatch.rematch_match_id && !nextMatch.is_spectator) {
         await get().loadMatch(nextMatch.rematch_match_id);
         return;
@@ -337,22 +526,22 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
       if (nextMatch.state.ply > prevAnimatedPly) {
         nextAnimatedPly = nextMatch.state.ply;
         const lastMove = nextMatch.state.moveHistory[nextMatch.state.moveHistory.length - 1];
-        if (nextMatch.status === 'finished') {
-          soundManager.play('win');
-        } else if (lastMove) {
+        if (nextMatch.status === 'playing' && lastMove) {
           soundManager.play(lastMove.action.type === 'wall' ? 'wall' : 'pawn');
         }
       }
 
+      const isTerminal = nextMatch.status !== 'playing';
       set({
         match: nextMatch,
         clocksMs: nextMatch.clocks_ms,
         lastAnimatedPly: nextAnimatedPly,
         backendOnline: true,
         reconnecting: false,
+        ...(isTerminal ? { inputMode: 'pawn' as const, pendingWall: null } : {}),
       });
 
-      if (nextMatch.status === 'finished') {
+      if (isTerminal) {
         void useAuthStore.getState().refreshProfile();
       }
     } catch {
@@ -367,11 +556,15 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
       return false;
     }
 
+    const clientActionId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `act-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+
     set({ submitting: true, errorToast: null });
     try {
-      const res = await api.submitMove(match.id, action, match.state_version, token);
-      if (res.match.status === 'finished') {
-        soundManager.play('win');
+      const res = await api.submitMove(match.id, action, match.state_version, token, clientActionId);
+      if (res.match.status !== 'playing') {
         void useAuthStore.getState().refreshProfile();
       } else {
         soundManager.play(action.type === 'wall' ? 'wall' : 'pawn');
@@ -432,7 +625,7 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
     if (!match || !token || match.is_spectator) return;
     try {
       const res = await api.resignMatch(match.id, token);
-      set({ match: res.match, clocksMs: res.match.clocks_ms });
+      set({ match: res.match, clocksMs: res.match.clocks_ms, inputMode: 'pawn', pendingWall: null });
       void useAuthStore.getState().refreshProfile();
     } catch (err) {
       set((s) => ({
@@ -448,8 +641,12 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
     if (!match || !token || match.is_spectator) return;
     try {
       const res = await api.respondDraw(match.id, decision, token);
-      set({ match: res.match, clocksMs: res.match.clocks_ms });
-      if (res.match.status === 'finished') {
+      set({
+        match: res.match,
+        clocksMs: res.match.clocks_ms,
+        ...(res.match.status !== 'playing' ? { inputMode: 'pawn' as const, pendingWall: null } : {}),
+      });
+      if (res.match.status !== 'playing') {
         void useAuthStore.getState().refreshProfile();
       }
     } catch (err) {
@@ -460,20 +657,39 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
     }
   },
 
-  requestRematch: async () => {
+  requestRematch: async (action = 'request') => {
     const { match } = get();
     const token = useAuthStore.getState().token;
     if (!match || !token || match.is_spectator) return;
     try {
-      const res = await api.requestRematch(match.id, token);
-      set({ match: res.match, clocksMs: res.match.clocks_ms });
+      const res = await api.requestRematch(match.id, token, action);
+      set({
+        match: res.match,
+        clocksMs: res.match.clocks_ms,
+        lastAnimatedPly: res.match.state.ply,
+        inputMode: 'pawn',
+        pendingWall: null,
+        errorToast: null,
+      });
     } catch (err) {
+      const updated =
+        err instanceof APIError &&
+        typeof err.data === 'object' &&
+        err.data &&
+        'match' in err.data
+          ? (err.data as { match: OnlineMatchDTO }).match
+          : null;
       set((s) => ({
-        errorToast: err instanceof Error ? err.message : 'Rematch request failed.',
+        match: updated ?? s.match,
+        errorToast: err instanceof Error ? err.message : 'Rematch action failed.',
         errorNonce: s.errorNonce + 1,
       }));
     }
   },
+
+  acceptRematch: async () => get().requestRematch('accept'),
+  declineRematch: async () => get().requestRematch('decline'),
+  cancelRematch: async () => get().requestRematch('cancel'),
 
   leaveMatch: () => set({ match: null, pendingWall: null, inputMode: 'pawn', errorToast: null }),
 

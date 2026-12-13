@@ -100,11 +100,11 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
   const {
     match: activeOnlineMatch,
     ticket: queueTicket,
+    queueJoining,
     errorToast: onlineError,
     createPrivateRoom: createRoom,
     joinRoomByCode,
     startQueue: startMatchmaking,
-    pollQueue,
     cancelQueue: cancelMatchmaking,
     loadMatch,
     clearError,
@@ -173,21 +173,15 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
       .catch(() => {});
   }, [token, isOnline]);
 
-  useEffect(() => {
-    if (!queueTicket || queueTicket.status !== 'searching') return;
-    const id = window.setInterval(async () => {
-      const matchedId = await pollQueue();
-      if (matchedId) onEnterOnlineMatch();
-    }, 1200);
-    return () => window.clearInterval(id);
-  }, [queueTicket, pollQueue, onEnterOnlineMatch]);
-
   const handleQuickPlay = async (timeSec = 300, incSec = 3) => {
     clearError();
     setStatusNotice(null);
     const tok = await ensureSession();
     if (!tok) return;
-    await startMatchmaking('quick', timeSec, incSec);
+    const matchedId = await startMatchmaking('quick', timeSec, incSec);
+    if (matchedId) {
+      onEnterOnlineMatch();
+    }
   };
 
   const handleRankedPlay = async (timeSec = 300, incSec = 3) => {
@@ -196,11 +190,18 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
     const tok = await ensureSession();
     if (!tok) return;
     if (profile?.is_guest) {
-      await startMatchmaking('quick', timeSec, incSec);
-      setStatusNotice('Queued in competitive 1v1 Quick Play with your current player name.');
+      const matchedId = await startMatchmaking('quick', timeSec, incSec);
+      if (matchedId) {
+        onEnterOnlineMatch();
+      } else {
+        setStatusNotice('Queued in competitive 1v1 Quick Play with your current player name.');
+      }
       return;
     }
-    await startMatchmaking('ranked', timeSec, incSec);
+    const matchedId = await startMatchmaking('ranked', timeSec, incSec);
+    if (matchedId) {
+      onEnterOnlineMatch();
+    }
   };
 
   const handleCreateFriendRoom = async (opts?: Partial<MatchConfigResult>) => {
@@ -405,15 +406,42 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
               </h2>
               <span
                 data-testid="lobby-presence-ticker"
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--pc-text-muted)]"
+                className="inline-flex flex-wrap items-center gap-1.5 text-xs font-medium text-[var(--pc-text-muted)]"
               >
                 <span className="h-2 w-2 rounded-full bg-emerald-400" />
                 <strong className="font-mono-num text-[var(--pc-text)]">{onlinePlayers}</strong> online
                 <span className="opacity-40">·</span>
-                <strong className="font-mono-num text-[var(--pc-text)]">{playersInGame}</strong> playing
+                <strong className="font-mono-num text-[var(--pc-text)]">{playersInGame}</strong> competing
                 <span className="opacity-40">·</span>
                 <strong className="font-mono-num text-[var(--pc-text)]">{activeMatchesCount}</strong> live{' '}
                 {activeMatchesCount === 1 ? 'match' : 'matches'}
+                {(lobby?.waiting_rooms_count ?? totalRooms) > 0 && (
+                  <>
+                    <span className="opacity-40">·</span>
+                    <strong className="font-mono-num text-[var(--pc-text)]">
+                      {lobby?.waiting_rooms_count ?? totalRooms}
+                    </strong>{' '}
+                    open {(lobby?.waiting_rooms_count ?? totalRooms) === 1 ? 'room' : 'rooms'}
+                  </>
+                )}
+                {(lobby?.players_searching ?? 0) > 0 && (
+                  <>
+                    <span className="opacity-40">·</span>
+                    <strong className="font-mono-num text-[var(--pc-text)]">
+                      {lobby?.players_searching}
+                    </strong>{' '}
+                    searching
+                  </>
+                )}
+                {(lobby?.spectators_count ?? 0) > 0 && (
+                  <>
+                    <span className="opacity-40">·</span>
+                    <strong className="font-mono-num text-[var(--pc-text)]">
+                      {lobby?.spectators_count}
+                    </strong>{' '}
+                    watching
+                  </>
+                )}
               </span>
             </div>
 
@@ -431,11 +459,11 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
               <button
                 type="button"
                 data-testid="hero-quick-play-btn"
-                disabled={!isOnline}
+                disabled={!isOnline || queueJoining}
                 onClick={() => void handleQuickPlay(300, 3)}
                 className="inline-flex items-center gap-2 rounded-lg bg-[#8B5CF6] px-4 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-[#7C3AED] disabled:opacity-50"
               >
-                <Zap className="h-4 w-4" /> Quick Play (5+3)
+                <Zap className="h-4 w-4" /> {queueJoining ? 'Matching…' : 'Quick Play (5+3)'}
               </button>
 
               <button
@@ -477,7 +505,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                 <div>
                   <h3 className="text-sm font-bold text-[var(--pc-text)]">Play vs PathBot</h3>
                   <p className="text-xs text-[var(--pc-text-muted)]">
-                    5 distinct AI engines · Works 100% offline
+                    5 adaptive skill tiers · Works 100% offline
                   </p>
                 </div>
               </div>
@@ -770,10 +798,10 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                           {room.code}
                         </span>
                         <span className="truncate text-xs font-bold text-[var(--pc-text)]">
-                          {room.participants[0]?.profile.display_name || room.host_username}
+                          {room.host_display_name || room.participants[0]?.profile.display_name || room.host_username}
                         </span>
                         <span className="font-mono-num text-[10px] text-[var(--pc-text-muted)]">
-                          {room.participants.length}/{room.player_count}
+                          {room.occupied_seats ?? room.participants.length}/{room.player_count}
                         </span>
                       </div>
                       <div className="mt-0.5 flex items-center gap-2 text-[11px] text-[var(--pc-text-muted)]">
@@ -791,9 +819,13 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                         const joined = await joinRoomByCode(room.code);
                         if (joined) onEnterRoom();
                       }}
-                      className="shrink-0 rounded-lg bg-[#8B5CF6] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#7C3AED]"
+                      className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                        room.viewer_joined
+                          ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                          : 'bg-[#8B5CF6] text-white hover:bg-[#7C3AED]'
+                      }`}
                     >
-                      Join
+                      {room.viewer_joined ? 'Resume Room' : 'Join'}
                     </button>
                   </div>
                 ))}

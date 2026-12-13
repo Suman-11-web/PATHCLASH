@@ -14,6 +14,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { api, type TournamentDetailDTO, type TournamentSummaryDTO } from '../services/api';
+import { copyToClipboard } from '../services/debug';
 import { useAuthStore } from '../stores/useAuthStore';
 import { usePwaStore } from '../stores/usePwaStore';
 
@@ -238,10 +239,12 @@ export const TournamentsPage: React.FC<TournamentsPageProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               {selected.invite_code && (
                 <button
-                  onClick={() => {
-                    void navigator.clipboard.writeText(selected.invite_code || '');
-                    setCopied(true);
-                    setTimeout(() => setCopied(false), 1800);
+                  onClick={async () => {
+                    const ok = await copyToClipboard(selected.invite_code || '');
+                    if (ok) {
+                      setCopied(true);
+                      setTimeout(() => setCopied(false), 1800);
+                    }
                   }}
                   className="flex items-center gap-1.5 rounded-xl border border-[var(--pc-border)] bg-[var(--pc-surface-elevated)] px-3 py-2 text-xs font-mono font-bold text-[var(--pc-text)]"
                 >

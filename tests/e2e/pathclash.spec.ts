@@ -52,8 +52,8 @@ test.describe('PathClash Phase 1, 2 & 3 E2E Suite', () => {
       );
       expect(matchOverflow).toBe(false);
 
-      await page.getByRole('button', { name: 'H-Wall' }).click();
-      await expect(page.getByRole('button', { name: 'H-Wall' })).toBeVisible();
+      await page.getByRole('button', { name: 'H-Wall', exact: true }).click();
+      await expect(page.getByRole('button', { name: 'H-Wall', exact: true })).toBeVisible();
     } finally {
       await browser.close();
     }
@@ -141,8 +141,8 @@ test.describe('PathClash Phase 1, 2 & 3 E2E Suite', () => {
       await expect(pageB.getByTestId('online-match-result')).toBeVisible();
       await expect(pageA.getByTestId('online-match-result')).toBeVisible({ timeout: 6000 });
 
-      // 9. Phase 3: Open Replay Studio & AI Analysis + toggle privacy
-      await pageA.getByTestId('online-open-replay-btn').click();
+      // 9. Phase 3: Open Replay Studio & AI Analysis via Analyze Game + toggle privacy
+      await pageA.getByTestId('analyze-game-btn').click();
       await expect(pageA.getByRole('heading', { name: /Replay Studio & AI Analysis/i })).toBeVisible();
       await expect(pageA.getByText('AI Tactical Breakdown')).toBeVisible();
       await expect(pageA.getByText('Ply 2 / 2')).toBeVisible();
@@ -207,16 +207,18 @@ test.describe('PathClash Phase 1, 2 & 3 E2E Suite', () => {
       const mPage = await mCtx.newPage();
       await mPage.goto(APP_URL);
 
-      for (const tabName of ['Tourneys', 'Puzzles', 'Rankings', 'More']) {
-        await mPage
-          .getByRole('navigation', { name: 'Mobile navigation' })
-          .getByRole('button', { name: tabName })
-          .click();
+      for (const testId of ['mobile-nav-rankings', 'mobile-nav-puzzles', 'mobile-nav-you', 'mobile-nav-play']) {
+        await mPage.getByTestId(testId).click();
         await mPage.waitForTimeout(250);
         const overflow = await mPage.evaluate(
           () => document.documentElement.scrollWidth > window.innerWidth
         );
         expect(overflow).toBe(false);
+        if (testId === 'mobile-nav-you') {
+          await expect(mPage.getByTestId('mobile-you-sheet')).toBeVisible();
+          await mPage.getByRole('button', { name: 'Close You hub' }).click();
+          await mPage.waitForTimeout(250);
+        }
       }
     } finally {
       await mobileBrowser.close();
@@ -543,7 +545,7 @@ test.describe('PathClash Phase 1, 2 & 3 E2E Suite', () => {
       await expect(page.getByText('1 plies')).toBeVisible();
 
       // Stage wall in H-Wall mode -> Rotate -> Confirm
-      await page.getByRole('button', { name: 'H-Wall' }).click();
+      await page.getByRole('button', { name: 'H-Wall', exact: true }).click();
       const gapPt = toClient(26 + 3 * 64 + 26, 26 + 3 * 64 + 52 + 6);
       await page.mouse.click(gapPt.x, gapPt.y);
       await expect(page.getByTestId('wall-confirm-bar')).toBeVisible();
@@ -627,6 +629,539 @@ test.describe('PathClash Phase 1, 2 & 3 E2E Suite', () => {
       await expect(page.getByTestId('strategy-sandbox')).toBeVisible();
       await page.getByTestId('sandbox-launch-practice-btn').click();
       await expect(page.getByLabel('PathClash Game Board')).toBeVisible();
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test('Architecture Fix: 4P host leaves -> atomic host migration -> 4 players ready -> 1 auto-started match', async () => {
+    const b1 = await chromium.launch(LAUNCH_OPTS);
+    const b2 = await chromium.launch(LAUNCH_OPTS);
+    const b3 = await chromium.launch(LAUNCH_OPTS);
+    const b4 = await chromium.launch(LAUNCH_OPTS);
+    const b5 = await chromium.launch(LAUNCH_OPTS);
+    try {
+      const p1 = await (await b1.newContext({ viewport: { width: 1280, height: 800 } })).newPage();
+      const p2 = await (await b2.newContext({ viewport: { width: 1280, height: 800 } })).newPage();
+      const p3 = await (await b3.newContext({ viewport: { width: 1280, height: 800 } })).newPage();
+      const p4 = await (await b4.newContext({ viewport: { width: 1280, height: 800 } })).newPage();
+      const p5 = await (await b5.newContext({ viewport: { width: 1280, height: 800 } })).newPage();
+
+      // 1. Original host (P1) creates a 4P room
+      await p1.goto(APP_URL);
+      await p1.getByTestId('create-4p-room-btn').click();
+      const codeEl = p1.getByTestId('room-code-display');
+      await expect(codeEl).toBeVisible({ timeout: 8000 });
+      const roomCode = (await codeEl.textContent())?.trim() ?? '';
+      expect(roomCode).toHaveLength(6);
+
+      // 2. P2 joins the room
+      await p2.goto(APP_URL);
+      await p2.getByTestId('join-room-code-input').fill(roomCode);
+      await p2.getByTestId('join-room-submit-btn').click();
+      await expect(p2.getByTestId('room-ready-btn')).toBeVisible({ timeout: 8000 });
+
+      // 3. Original host (P1) explicitly leaves via confirmation dialog -> host migrates to P2
+      await p1.getByTestId('room-leave-btn').click();
+      await expect(p1.getByTestId('leave-room-confirm-dialog')).toBeVisible();
+      await p1.getByTestId('confirm-leave-room-btn').click();
+      await expect(p1.getByRole('heading', { name: /Play PathClash/i })).toBeVisible({ timeout: 6000 });
+
+      // P2 sees Host Migrated banner
+      await expect(p2.getByTestId('host-migrated-banner')).toBeVisible({ timeout: 8000 });
+
+      // 4. P3, P4, and P5 join the room (filling all 4 seats without original host P1)
+      for (const guestPage of [p3, p4, p5]) {
+        await guestPage.goto(APP_URL);
+        await guestPage.getByTestId('join-room-code-input').fill(roomCode);
+        await guestPage.getByTestId('join-room-submit-btn').click();
+        await expect(guestPage.getByTestId('room-ready-btn')).toBeVisible({ timeout: 8000 });
+      }
+
+      // 5. All 4 active players mark Ready -> match starts automatically with zero dependency on P1
+      for (const activePage of [p2, p3, p4, p5]) {
+        await activePage.getByTestId('room-ready-btn').click();
+      }
+
+      const matchIds = new Set<string>();
+      for (const activePage of [p2, p3, p4, p5]) {
+        await expect(activePage.getByLabel('PathClash Game Board')).toBeVisible({ timeout: 10000 });
+        await expect(activePage.getByTestId('online-sync-badge')).toContainText('v1', { timeout: 8000 });
+        const mid = new URL(activePage.url()).searchParams.get('match');
+        expect(mid).toBeTruthy();
+        matchIds.add(mid!);
+      }
+      // Exactly 1 match created for all 4 players
+      expect(matchIds.size).toBe(1);
+    } finally {
+      await Promise.all([b1.close(), b2.close(), b3.close(), b4.close(), b5.close()]);
+    }
+  });
+
+  test('Gameplay Fix: Explicit H-Wall & V-Wall inventory drag with FloatingWallGhost & board state machine', async () => {
+    const browser = await chromium.launch(LAUNCH_OPTS);
+    try {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      const page = await ctx.newPage();
+      await page.goto(APP_URL);
+      await page.getByTestId('play-local-btn').click();
+
+      const board = page.getByTestId('game-board');
+      const svg = board.locator('svg');
+      await expect(svg).toBeVisible();
+      await expect(board).toHaveAttribute('data-interaction-state', 'IDLE');
+
+      const box = await svg.boundingBox();
+      expect(box).toBeTruthy();
+      const viewSize = 616;
+      const toClient = (sx: number, sy: number) => ({
+        x: box!.x + (sx / viewSize) * box!.width,
+        y: box!.y + (sy / viewSize) * box!.height,
+      });
+
+      // 1. Drag explicit Horizontal Barricade handle (drag-wall-h) onto board
+      const hBtn = page.getByTestId('drag-wall-h').last();
+      await expect(hBtn).toBeVisible();
+      const hBtnBox = await hBtn.boundingBox();
+      const hDrop = toClient(26 + 3 * 64 + 26, 26 + 3 * 64 + 52 + 6);
+
+      await page.mouse.move(hBtnBox!.x + hBtnBox!.width / 2, hBtnBox!.y + hBtnBox!.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(hDrop.x, hDrop.y, { steps: 6 });
+      await expect(page.getByTestId('floating-wall-ghost')).toBeVisible();
+      await expect(page.getByTestId('floating-wall-ghost')).toHaveAttribute('data-orientation', 'H');
+      await expect(board).toHaveAttribute('data-interaction-state', 'WALL_DRAGGING');
+      await page.mouse.up();
+
+      await expect(page.getByText('1 plies')).toBeVisible({ timeout: 5000 });
+      await expect(page.getByTestId('floating-wall-ghost')).toHaveCount(0);
+
+      // 2. Drag explicit Vertical Barricade handle (drag-wall-v) for Player 2
+      const vBtn = page.getByTestId('drag-wall-v').first();
+      await expect(vBtn).toBeVisible();
+      const vBtnBox = await vBtn.boundingBox();
+      const vDrop = toClient(26 + 2 * 64 + 52 + 6, 26 + 4 * 64 + 26);
+
+      await page.mouse.move(vBtnBox!.x + vBtnBox!.width / 2, vBtnBox!.y + vBtnBox!.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(vDrop.x, vDrop.y, { steps: 6 });
+      await expect(page.getByTestId('floating-wall-ghost')).toHaveAttribute('data-orientation', 'V');
+      await page.mouse.up();
+
+      await expect(page.getByText('2 plies')).toBeVisible({ timeout: 5000 });
+      await page.screenshot({ path: '/tmp/pathclash-verify/desktop-match.png' });
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test('UI/UX Fix: Desktop sticky sidebar stays pinned on scroll & MobileFloatingNav scroll/sheet/gameplay-hide', async () => {
+    // 1. Desktop sticky sidebar verification at 1440x900
+    const dBrowser = await chromium.launch(LAUNCH_OPTS);
+    try {
+      const dCtx = await dBrowser.newContext({ viewport: { width: 1440, height: 900 } });
+      const dPage = await dCtx.newPage();
+      await dPage.goto(APP_URL);
+      await expect(dPage.getByTestId('desktop-sidebar')).toBeVisible();
+
+      await dPage.evaluate(() => window.scrollTo(0, 650));
+      await dPage.waitForTimeout(200);
+      const sidebarTop = await dPage.getByTestId('desktop-sidebar').evaluate(
+        (el) => Math.abs(Math.round(el.getBoundingClientRect().top))
+      );
+      expect(sidebarTop).toBe(0);
+      await dPage.screenshot({ path: '/tmp/pathclash-verify/desktop-lobby-scrolled.png' });
+    } finally {
+      await dBrowser.close();
+    }
+
+    // 2. MobileFloatingNav verification at 390x844
+    const mBrowser = await chromium.launch(LAUNCH_OPTS);
+    try {
+      const mCtx = await mBrowser.newContext({
+        viewport: { width: 390, height: 844 },
+        hasTouch: true,
+        isMobile: true,
+      });
+      const mPage = await mCtx.newPage();
+      await mPage.goto(APP_URL);
+
+      const nav = mPage.getByTestId('mobile-floating-nav');
+      await expect(nav).toBeVisible();
+      await expect(nav).toHaveAttribute('data-hidden', 'false');
+      await mPage.screenshot({ path: '/tmp/pathclash-verify/mobile-lobby-nav.png' });
+
+      // Scroll down -> hides, then auto-reveals after scroll stops
+      await mPage.evaluate(() => window.scrollTo(0, 500));
+      await mPage.waitForTimeout(60);
+      await expect(nav).toHaveAttribute('data-hidden', 'true');
+      await mPage.waitForTimeout(420);
+      await expect(nav).toHaveAttribute('data-hidden', 'false');
+
+      // Central violet Arena button opens quick-action sheet
+      await mPage.getByTestId('mobile-nav-arena').click();
+      await expect(mPage.getByTestId('mobile-arena-sheet')).toBeVisible();
+      await mPage.waitForTimeout(350);
+      await mPage.screenshot({ path: '/tmp/pathclash-verify/mobile-arena-sheet.png' });
+
+      // Launch vs PathBot from Arena sheet -> MobileFloatingNav auto-hides during gameplay
+      await mPage.getByTestId('mobile-arena-sheet').getByText('vs PathBot').click();
+      await expect(mPage.getByLabel('PathClash Game Board')).toBeVisible();
+      await expect(mPage.getByTestId('mobile-floating-nav')).toHaveCount(0);
+    } finally {
+      await mBrowser.close();
+    }
+  });
+
+  test('Section 23: Victory & Defeat modals, no stale turn indicator, dismiss/reopen, and complete online rematch lifecycle', async () => {
+    const browserA = await chromium.launch(LAUNCH_OPTS);
+    const browserB = await chromium.launch(LAUNCH_OPTS);
+    try {
+      const ctxA = await browserA.newContext({ viewport: { width: 1280, height: 800 } });
+      const ctxB = await browserB.newContext({ viewport: { width: 1280, height: 800 } });
+      const pageA = await ctxA.newPage();
+      const pageB = await ctxB.newPage();
+
+      // 1. Create & join a private friend room
+      await pageA.goto(APP_URL);
+      await pageA.getByTestId('create-friend-room-btn').click();
+      const codeEl = pageA.getByTestId('room-code-display');
+      await expect(codeEl).toBeVisible({ timeout: 8000 });
+      const roomCode = (await codeEl.textContent())?.trim() ?? '';
+
+      await pageB.goto(APP_URL);
+      await pageB.getByTestId('join-room-code-input').fill(roomCode);
+      await pageB.getByTestId('join-room-submit-btn').click();
+      await expect(pageB.getByTestId('room-ready-btn')).toBeVisible({ timeout: 8000 });
+      await pageB.getByTestId('room-ready-btn').click();
+
+      await expect(pageA.getByLabel('PathClash Game Board')).toBeVisible({ timeout: 10000 });
+      await expect(pageB.getByLabel('PathClash Game Board')).toBeVisible({ timeout: 10000 });
+      const match1Id = new URL(pageA.url()).searchParams.get('match');
+      expect(match1Id).toBeTruthy();
+
+      // 2. Make 1 move by Player A so stats show real plies
+      await pageA.getByLabel('PathClash Game Board').locator('circle[r="6.5"]').first().click({
+        force: true,
+      });
+      await expect(pageB.getByTestId('online-sync-badge')).toContainText('v2', { timeout: 6000 });
+
+      // 3. Player B resigns -> Player A gets Victory modal (with confetti), Player B gets Defeat modal (zero confetti)
+      await pageB.getByTestId('online-resign-btn').click();
+      await pageB.getByTestId('confirm-resign-btn').click();
+
+      const modalA = pageA.getByTestId('online-match-result');
+      const modalB = pageB.getByTestId('online-match-result');
+      await expect(modalA).toBeVisible({ timeout: 8000 });
+      await expect(modalB).toBeVisible({ timeout: 8000 });
+
+      // Victory vs Defeat visual separation
+      await expect(modalA).toHaveAttribute('data-outcome', 'victory');
+      await expect(modalA).toContainText('VICTORY!');
+      await expect(pageA.getByTestId('victory-confetti')).toBeVisible();
+
+      await expect(modalB).toHaveAttribute('data-outcome', 'defeat');
+      await expect(modalB).toContainText('DEFEAT');
+      await expect(modalB).toContainText('Every match is a lesson.');
+      await expect(pageB.getByTestId('victory-confetti')).toHaveCount(0);
+
+      // Capture desktop Victory & Defeat modal screenshots
+      await pageA.waitForTimeout(350);
+      await pageA.screenshot({ path: '/tmp/pathclash-verify/after-desktop-victory.png' });
+      await pageB.screenshot({ path: '/tmp/pathclash-verify/after-desktop-defeat.png' });
+
+      // 4. Dismiss modal with Escape -> verify "Match Complete" header (no stale Opponent's Turn) + compact banner
+      await pageA.keyboard.press('Escape');
+      await expect(modalA).toHaveCount(0);
+      await expect(pageA.getByTestId('desktop-turn-status')).toContainText('Match Complete');
+      await expect(pageA.getByTestId('match-complete-banner')).toBeVisible();
+
+      // Board input is completely disabled after completion (no legal move dots)
+      await expect(pageA.getByLabel('PathClash Game Board').locator('circle[r="6.5"]')).toHaveCount(0);
+
+      // Reopen via "View Results" -> confetti MUST NOT replay
+      await pageA.getByTestId('view-results-btn').click();
+      await expect(modalA).toBeVisible();
+      await expect(pageA.getByTestId('victory-confetti')).toHaveCount(0);
+
+      // 5. Complete server-authoritative rematch lifecycle: request -> cancel -> request -> decline -> request -> accept
+      await pageA.getByTestId('online-rematch-btn').click();
+      await expect(pageA.getByTestId('rematch-cancel-btn')).toBeVisible({ timeout: 6000 });
+      await pageA.getByTestId('rematch-cancel-btn').click();
+      await expect(pageA.getByTestId('online-rematch-btn')).toBeVisible({ timeout: 6000 });
+
+      // Request again -> Player B declines
+      await pageA.getByTestId('online-rematch-btn').click();
+      await expect(pageB.getByTestId('rematch-decline-btn')).toBeVisible({ timeout: 6000 });
+      await pageB.getByTestId('rematch-decline-btn').click();
+      await expect(pageB.getByTestId('rematch-status-msg')).toContainText(/declined/i, { timeout: 6000 });
+
+      // Request again -> Player B accepts -> both browsers transition into 1 new match at v1
+      await pageA.getByTestId('online-rematch-btn').click();
+      await expect(pageB.getByTestId('rematch-accept-btn')).toBeVisible({ timeout: 6000 });
+      await pageB.getByTestId('rematch-accept-btn').click();
+
+      await expect(modalB).toHaveCount(0, { timeout: 8000 });
+      await expect(modalA).toHaveCount(0, { timeout: 8000 });
+      await expect(pageA.getByTestId('online-sync-badge')).toContainText('v1', { timeout: 8000 });
+      await expect(pageB.getByTestId('online-sync-badge')).toContainText('v1', { timeout: 8000 });
+
+      const match2IdA = new URL(pageA.url()).searchParams.get('match');
+      const match2IdB = new URL(pageB.url()).searchParams.get('match');
+      expect(match2IdA).toBeTruthy();
+      expect(match2IdA).toBe(match2IdB);
+      expect(match2IdA).not.toBe(match1Id);
+    } finally {
+      await browserA.close();
+      await browserB.close();
+    }
+  });
+
+  test('Section 23: Draw modal, local Watch Replay / Analyze Game, and Mobile Portrait & Landscape result modals', async () => {
+    const mBrowser = await chromium.launch(LAUNCH_OPTS);
+    try {
+      // 1. Mobile Portrait (390x844) local 2P: make 1 move, resign -> result modal fits viewport with zero overflow
+      const mCtx = await mBrowser.newContext({
+        viewport: { width: 390, height: 844 },
+        hasTouch: true,
+        isMobile: true,
+      });
+      const mPage = await mCtx.newPage();
+      await mPage.goto(APP_URL);
+      await mPage.getByTestId('play-local-btn').click();
+      await expect(mPage.getByLabel('PathClash Game Board')).toBeVisible();
+
+      // Make 1 move in local 2P
+      await mPage.getByLabel('PathClash Game Board').locator('circle[r="6.5"]').first().click({
+        force: true,
+      });
+      await expect(mPage.getByText('1 plies')).toBeVisible();
+
+      // Resign via mobile bottom bar -> local winner modal opens automatically without scrolling
+      await mPage.getByRole('button', { name: 'Resign' }).click();
+      await mPage.getByTestId('confirm-resign-btn').click();
+
+      const mModal = mPage.getByTestId('online-match-result');
+      await expect(mModal).toBeVisible({ timeout: 6000 });
+      await expect(mModal).toHaveAttribute('data-outcome', 'local_winner');
+
+      const portraitOverflow = await mPage.evaluate(
+        () => document.documentElement.scrollWidth > window.innerWidth
+      );
+      expect(portraitOverflow).toBe(false);
+      await mPage.waitForTimeout(350);
+      await mPage.screenshot({ path: '/tmp/pathclash-verify/after-mobile-portrait-victory.png' });
+
+      // Dismiss modal on mobile -> verify mobile top bar shows "Match Complete" (not Opponent's Turn)
+      await mPage.getByTestId('close-result-modal-btn').click();
+      await expect(mModal).toHaveCount(0);
+      await expect(mPage.getByTestId('mobile-turn-status')).toContainText('Match Complete');
+      await expect(mPage.getByTestId('match-complete-banner')).toBeVisible();
+
+      // Reopen in Mobile Landscape (844x390) -> verify zero overflow & screenshot
+      await mPage.setViewportSize({ width: 844, height: 390 });
+      await mPage.getByTestId('view-results-btn').click();
+      await expect(mModal).toBeVisible();
+      const landscapeOverflow = await mPage.evaluate(
+        () => document.documentElement.scrollWidth > window.innerWidth
+      );
+      expect(landscapeOverflow).toBe(false);
+      await mPage.waitForTimeout(250);
+      await mPage.screenshot({ path: '/tmp/pathclash-verify/after-mobile-landscape-victory.png' });
+
+      // Watch Replay opens Replay Studio directly for local match
+      await mPage.getByTestId('online-open-replay-btn').click();
+      await expect(mPage.getByRole('heading', { name: /Replay Studio & AI Analysis/i })).toBeVisible({
+        timeout: 6000,
+      });
+    } finally {
+      await mBrowser.close();
+    }
+
+    // 2. Desktop Draw result verification (zero confetti, DRAW headline)
+    const dBrowser = await chromium.launch(LAUNCH_OPTS);
+    try {
+      const dCtx = await dBrowser.newContext({ viewport: { width: 1280, height: 800 } });
+      const dPage = await dCtx.newPage();
+      await dPage.goto(APP_URL);
+      await dPage.getByTestId('play-local-btn').click();
+      await dPage.getByRole('button', { name: 'Draw', exact: true }).click();
+      const drawModal = dPage.getByTestId('online-match-result');
+      await expect(drawModal).toBeVisible({ timeout: 6000 });
+      await expect(drawModal).toHaveAttribute('data-outcome', 'draw');
+      await expect(drawModal).toContainText('DRAW');
+      await expect(dPage.getByTestId('victory-confetti')).toHaveCount(0);
+    } finally {
+      await dBrowser.close();
+    }
+  });
+
+  test('Quick Play Bugfix: Mobile searches then Mac clicks Quick Play -> BOTH enter exact same live match immediately', async () => {
+    const mobileBrowser = await chromium.launch(LAUNCH_OPTS);
+    const macBrowser = await chromium.launch(LAUNCH_OPTS);
+    try {
+      const mobileCtx = await mobileBrowser.newContext({
+        viewport: { width: 390, height: 844 },
+        hasTouch: true,
+        isMobile: true,
+      });
+      const macCtx = await macBrowser.newContext({ viewport: { width: 1280, height: 800 } });
+      const mobilePage = await mobileCtx.newPage();
+      const macPage = await macCtx.newPage();
+
+      // 1. Mobile opens Lobby and clicks Quick Play -> searching banner appears
+      await mobilePage.goto(`${APP_URL}?debug=1`);
+      await expect(mobilePage.getByTestId('hero-quick-play-btn')).toBeEnabled({ timeout: 8000 });
+      await mobilePage.getByTestId('hero-quick-play-btn').click();
+      await expect(mobilePage.getByText(/Searching for Quick Play opponent/i)).toBeVisible({
+        timeout: 6000,
+      });
+
+      // 2. Mac opens Lobby and clicks Quick Play -> BOTH Mac and Mobile MUST immediately enter the SAME live match
+      await macPage.goto(`${APP_URL}?debug=1`);
+      await expect(macPage.getByTestId('hero-quick-play-btn')).toBeEnabled({ timeout: 8000 });
+      await macPage.getByTestId('hero-quick-play-btn').click();
+
+      // Mac transitions immediately (zero stuck searching banner!)
+      await expect(macPage.getByLabel('PathClash Game Board')).toBeVisible({ timeout: 8000 });
+      await expect(macPage.getByText(/Searching for Quick Play opponent/i)).toHaveCount(0);
+      await expect(macPage.getByTestId('online-sync-badge')).toContainText('v1', { timeout: 6000 });
+
+      // Mobile transitions via queue poller into the EXACT SAME match
+      await expect(mobilePage.getByLabel('PathClash Game Board')).toBeVisible({ timeout: 8000 });
+      await expect(mobilePage.getByTestId('online-sync-badge')).toContainText('v1', { timeout: 6000 });
+
+      const mobileMatchId = new URL(mobilePage.url()).searchParams.get('match');
+      const macMatchId = new URL(macPage.url()).searchParams.get('match');
+      expect(mobileMatchId).toBeTruthy();
+      expect(macMatchId).toBe(mobileMatchId);
+
+      // 3. Mobile (Player 1) makes first move -> Mac sees v2 -> Mac moves -> Mobile sees v3
+      await mobilePage
+        .getByLabel('PathClash Game Board')
+        .locator('circle[r="6.5"]')
+        .first()
+        .click({ force: true });
+      await expect(mobilePage.getByTestId('online-sync-badge')).toContainText('v2', { timeout: 6000 });
+      await expect(macPage.getByTestId('online-sync-badge')).toContainText('v2', { timeout: 6000 });
+
+      const macDots = macPage.getByLabel('PathClash Game Board').locator('circle[r="6.5"]');
+      await expect(macDots.first()).toBeVisible({ timeout: 6000 });
+      await macDots.first().click({ force: true });
+      await expect(macPage.getByTestId('online-sync-badge')).toContainText('v3', { timeout: 6000 });
+      await expect(mobilePage.getByTestId('online-sync-badge')).toContainText('v3', { timeout: 6000 });
+
+      // 4. Reload Mac WITHOUT query string -> ActiveSessionView recovers the exact same live match!
+      await macPage.goto(APP_URL);
+      await expect(macPage.getByLabel('PathClash Game Board')).toBeVisible({ timeout: 8000 });
+      await expect(macPage.getByTestId('online-sync-badge')).toContainText('v3', { timeout: 6000 });
+
+      // Clean up match so it does not linger
+      await macPage.getByTestId('online-resign-btn').click();
+      await macPage.getByTestId('confirm-resign-btn').click();
+      await expect(macPage.getByTestId('online-match-result')).toBeVisible({ timeout: 6000 });
+    } finally {
+      await mobileBrowser.close();
+      await macBrowser.close();
+    }
+  });
+
+  test('Critical Fixes: Copy buttons, Footer scroll-to-top, Light/Dark contrast, Dual Guest+Email Auth, Zero-Email Rankings & Support Contacts', async () => {
+    const browser = await chromium.launch(LAUNCH_OPTS);
+    const pageErrors: string[] = [];
+    const uniqueEmail = `champ_${Date.now()}@example.com`;
+    const uniqueName = `Champ${Date.now().toString().slice(-4)}`;
+
+    try {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      const page = await ctx.newPage();
+      page.on('pageerror', (err) => pageErrors.push(err.message));
+
+      await page.goto(APP_URL);
+      await expect(page.getByRole('heading', { name: /Play PathClash/i })).toBeVisible();
+
+      // 1. Footer shows exact support email & Instagram
+      await expect(page.getByTestId('footer-support-email')).toContainText('sumanofficial.dev@gmail.com');
+      await expect(page.getByTestId('footer-support-instagram')).toContainText('__suman._.007');
+
+      // 2. Scroll to footer, click Contact -> page opens at top (scrollY === 0)
+      await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+      await page.waitForTimeout(150);
+      const scrolledDown = await page.evaluate(() => window.scrollY);
+      expect(scrolledDown).toBeGreaterThan(100);
+
+      await page.getByTestId('footer-link-contact').click();
+      await expect(page.getByTestId('support-contact-cards')).toBeVisible({ timeout: 6000 });
+      const scrollAfterContact = await page.evaluate(() => window.scrollY);
+      expect(scrollAfterContact).toBe(0);
+
+      // 3. Copy buttons on Contact page work and show "Copied!"
+      await page.getByTestId('copy-support-email-btn').click();
+      await expect(page.getByTestId('copy-support-email-btn')).toContainText('Copied!');
+      await page.getByTestId('copy-support-instagram-btn').click();
+      await expect(page.getByTestId('copy-support-instagram-btn')).toContainText('Copied!');
+
+      // 4. Footer Report & Feature Request link scrolls to top and shows New Feature Request option
+      await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+      await page.waitForTimeout(100);
+      await page.getByTestId('footer-link-report').click();
+      await expect(page.getByTestId('report-copy-email-btn')).toBeVisible({ timeout: 6000 });
+      expect(await page.evaluate(() => window.scrollY)).toBe(0);
+      await page.getByTestId('report-copy-email-btn').click();
+      await expect(page.getByTestId('report-copy-email-btn')).toContainText('Copied!');
+
+      // 5. Light & Dark Mode text visibility check
+      await page.getByTitle('Switch to Light Mode').click();
+      await expect(page.locator('html')).toHaveClass(/light/);
+      const lightBodyColor = await page.evaluate(() => getComputedStyle(document.body).color);
+      // #0B1220 -> rgb(11, 18, 32) — dark readable ink in Light mode
+      expect(lightBodyColor).toBe('rgb(11, 18, 32)');
+
+      await page.getByTitle('Switch to Dark Mode').click();
+      await expect(page.locator('html')).not.toHaveClass(/light/);
+
+      // 6. Dual Auth: Register Permanent Account (Name + Email + Password) -> Sign Out -> Email Login
+      await page.getByTestId('sidebar-identity-btn').click();
+      await page.getByTestId('auth-tab-register').click();
+      await page.getByTestId('register-name-input').fill(uniqueName);
+      await page.getByTestId('register-email-input').fill(uniqueEmail);
+      await page.getByTestId('register-password-input').fill('StrongPass123!');
+      await page.getByTestId('submit-email-register-btn').click();
+
+      await expect(page.getByTestId('sidebar-identity-btn')).toContainText(uniqueName, { timeout: 6000 });
+
+      // Reopen modal -> verify Permanent Account banner -> Sign Out (modal stays open for quick re-login)
+      await page.getByTestId('sidebar-identity-btn').click();
+      await expect(page.getByTestId('permanent-account-banner')).toContainText(uniqueEmail);
+      await page.getByTestId('account-logout-btn').click();
+      await expect(page.getByTestId('permanent-account-banner')).toHaveCount(0);
+
+      // Sign back in via Email Login tab directly inside the open modal
+      await page.getByTestId('auth-tab-login').click();
+      await page.getByTestId('login-email-input').fill(uniqueEmail);
+      await page.getByTestId('login-password-input').fill('StrongPass123!');
+      await page.getByTestId('submit-email-login-btn').click();
+      await expect(page.getByTestId('sidebar-identity-btn')).toContainText(uniqueName, { timeout: 6000 });
+
+      // 7. Rankings page shows Name & Pts ONLY — ZERO email visibility
+      await page.getByTestId('nav-rankings').click();
+      await expect(page.getByTestId('rankings-table')).toBeVisible({ timeout: 6000 });
+      const rankingsText = await page.getByTestId('rankings-table').innerText();
+      expect(rankingsText).toContain('NAME');
+      expect(rankingsText).toContain('PTS');
+      expect(rankingsText).not.toContain('@example.com');
+      expect(rankingsText).not.toContain(uniqueEmail);
+
+      // 8. Room Waiting Copy Room Code & Copy Invite Link buttons work
+      await page.getByTestId('nav-play').click();
+      await page.getByTestId('create-friend-room-btn').click();
+      await expect(page.getByTestId('room-code-display')).toBeVisible({ timeout: 8000 });
+      await page.getByRole('button', { name: /Copy Room Code/i }).click();
+      await expect(page.getByRole('button', { name: /Code Copied/i })).toBeVisible();
+      await page.getByRole('button', { name: /Copy Invite Link/i }).click();
+      await expect(page.getByRole('button', { name: /Invite Link Copied/i })).toBeVisible();
+
+      expect(pageErrors).toEqual([]);
     } finally {
       await browser.close();
     }

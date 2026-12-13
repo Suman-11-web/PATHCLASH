@@ -60,6 +60,8 @@ interface GameStoreState {
   aiMeta: { depth: number; nodes: number; elapsedMs: number } | null;
   errorToast: string | null;
   errorNonce: number;
+  startedAtMs: number;
+  finishedAtMs: number | null;
   savedGameMeta: { mode: PlayMode; ply: number; playerCount: number; savedAt: number } | null;
 
   startMatch: (partial?: Partial<MatchSetup>) => void;
@@ -180,7 +182,7 @@ export const useGameStore = create<GameStoreState>((set, get) => {
           }
 
           if (nextGame.status === 'finished') {
-            soundManager.play('win');
+            aiClient.cancelAll();
           } else {
             soundManager.play(res.move.type === 'wall' ? 'wall' : 'pawn');
           }
@@ -190,6 +192,7 @@ export const useGameStore = create<GameStoreState>((set, get) => {
             game: nextGame,
             clocksMs: nextClocks,
             isAIThinking: false,
+            ...(nextGame.status === 'finished' ? { finishedAtMs: Date.now(), pendingWall: null, inputMode: 'pawn' as const } : {}),
             aiMeta: {
               depth: res.depthReached,
               nodes: res.nodesEvaluated,
@@ -227,6 +230,8 @@ export const useGameStore = create<GameStoreState>((set, get) => {
     aiMeta: null,
     errorToast: null,
     errorNonce: 0,
+    startedAtMs: Date.now(),
+    finishedAtMs: null,
     savedGameMeta: null,
 
     checkSavedGame: async () => {
@@ -331,6 +336,8 @@ export const useGameStore = create<GameStoreState>((set, get) => {
         isAIThinking: false,
         aiMeta: null,
         errorToast: null,
+        startedAtMs: Date.now(),
+        finishedAtMs: null,
       });
 
       if (nextGame.players[0]?.isAI) {
@@ -374,6 +381,8 @@ export const useGameStore = create<GameStoreState>((set, get) => {
         isAIThinking: false,
         aiMeta: null,
         errorToast: null,
+        startedAtMs: Date.now(),
+        finishedAtMs: null,
       });
       if (cloned.players[cloned.currentPlayerIndex]?.isAI) {
         triggerAITurnIfNeeded();
@@ -410,7 +419,7 @@ export const useGameStore = create<GameStoreState>((set, get) => {
       }
 
       if (nextGame.status === 'finished') {
-        soundManager.play('win');
+        aiClient.cancelAll();
       } else {
         soundManager.play(action.type === 'wall' ? 'wall' : 'pawn');
       }
@@ -422,6 +431,7 @@ export const useGameStore = create<GameStoreState>((set, get) => {
         pendingWall: null,
         inputMode: 'pawn',
         errorToast: null,
+        ...(nextGame.status === 'finished' ? { finishedAtMs: Date.now() } : {}),
         savedGameMeta:
           nextGame.status === 'playing'
             ? {
@@ -471,13 +481,14 @@ export const useGameStore = create<GameStoreState>((set, get) => {
       if (game.status !== 'playing') return;
       aiClient.cancelAll();
       const target = playerId ?? game.currentPlayerIndex;
-      soundManager.play('invalid');
       const next = resignGame(game, target);
       persistState(setup, next, clocksMs);
       set({
         game: next,
         isAIThinking: false,
         pendingWall: null,
+        inputMode: 'pawn',
+        ...(next.status === 'finished' ? { finishedAtMs: Date.now() } : {}),
         savedGameMeta: next.status === 'finished' ? null : get().savedGameMeta,
       });
       if (next.status === 'playing' && next.players[next.currentPlayerIndex]?.isAI) {
@@ -495,6 +506,8 @@ export const useGameStore = create<GameStoreState>((set, get) => {
         game: next,
         isAIThinking: false,
         pendingWall: null,
+        inputMode: 'pawn',
+        finishedAtMs: Date.now(),
         savedGameMeta: null,
       });
     },
@@ -517,13 +530,15 @@ export const useGameStore = create<GameStoreState>((set, get) => {
 
       if (remaining === 0) {
         aiClient.cancelAll();
-        soundManager.play('win');
         const next = timeoutPlayer(game, active);
         persistState(setup, next, nextClocks);
         set({
           clocksMs: nextClocks,
           game: next,
           isAIThinking: false,
+          pendingWall: null,
+          inputMode: 'pawn',
+          ...(next.status === 'finished' ? { finishedAtMs: Date.now() } : {}),
         });
         if (next.status === 'playing' && next.players[next.currentPlayerIndex]?.isAI) {
           triggerAITurnIfNeeded();

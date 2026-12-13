@@ -2,7 +2,9 @@ import React, { useState } from 'react';
 import {
   ArrowLeft,
   BookOpen,
+  Check,
   CheckCircle2,
+  Copy,
   FileText,
   Flag,
   HelpCircle,
@@ -12,6 +14,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { api } from '../services/api';
+import { copyToClipboard } from '../services/debug';
 import { useAuthStore } from '../stores/useAuthStore';
 
 export type InfoPageSlug =
@@ -38,7 +41,7 @@ const NAV_TABS: Array<{ slug: InfoPageSlug; label: string }> = [
   { slug: 'terms', label: 'Terms of Service' },
   { slug: 'fair-play', label: 'Fair Play' },
   { slug: 'contact', label: 'Contact' },
-  { slug: 'report', label: 'Report a Problem' },
+  { slug: 'report', label: 'Report & Features' },
 ];
 
 export const InfoPage: React.FC<InfoPageProps> = ({ slug, onBack, onNavigate }) => {
@@ -49,6 +52,15 @@ export const InfoPage: React.FC<InfoPageProps> = ({ slug, onBack, onNavigate }) 
   const [reportSubmitted, setReportSubmitted] = useState<string | null>(null);
   const [reportError, setReportError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [copiedField, setCopiedField] = useState<'email' | 'instagram' | null>(null);
+
+  const handleCopyContact = async (value: string, field: 'email' | 'instagram') => {
+    const ok = await copyToClipboard(value);
+    if (ok) {
+      setCopiedField(field);
+      window.setTimeout(() => setCopiedField(null), 1800);
+    }
+  };
 
   const handleReportSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -216,12 +228,64 @@ export const InfoPage: React.FC<InfoPageProps> = ({ slug, onBack, onNavigate }) 
         )}
 
         {slug === 'contact' && (
-          <div className="space-y-4 text-sm leading-relaxed text-[var(--pc-text-muted)]">
+          <div className="space-y-5 text-sm leading-relaxed text-[var(--pc-text-muted)]">
             <header className="flex items-center gap-3 border-b border-[var(--pc-border)] pb-4">
               <Mail className="h-5 w-5 text-[#8B5CF6]" />
-              <h1 className="text-xl font-bold text-[var(--pc-text)]">Contact &amp; Support</h1>
+              <div>
+                <h1 className="text-xl font-bold text-[var(--pc-text)]">Contact &amp; New Feature Requests</h1>
+                <p className="text-xs text-[var(--pc-text-muted)]">Reach the developer directly for bug reports, support, or feature ideas</p>
+              </div>
             </header>
-            <p>Need help with a match, bug, or fair-play concern? Use the built-in <button type="button" onClick={() => onNavigate('report')} className="font-semibold text-[#8B5CF6] underline">Report a Problem</button> form so your report is routed directly to platform moderation with accurate context.</p>
+
+            <div className="grid gap-3 sm:grid-cols-2" data-testid="support-contact-cards">
+              <div className="rounded-xl border border-[var(--pc-border)] bg-[var(--pc-elevated)] p-4">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--pc-text-muted)]">
+                  Support &amp; Feature Request Email
+                </div>
+                <a
+                  href="mailto:sumanofficial.dev@gmail.com"
+                  data-testid="info-support-email"
+                  className="mt-1.5 block break-all text-sm font-bold text-[#A78BFA] hover:underline"
+                >
+                  sumanofficial.dev@gmail.com
+                </a>
+                <button
+                  type="button"
+                  data-testid="copy-support-email-btn"
+                  onClick={() => void handleCopyContact('sumanofficial.dev@gmail.com', 'email')}
+                  className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-[var(--pc-border-strong)] bg-[var(--pc-surface)] px-3 py-1.5 text-xs font-semibold text-[var(--pc-text)] hover:border-[#8B5CF6]"
+                >
+                  {copiedField === 'email' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copiedField === 'email' ? 'Email Copied!' : 'Copy Email'}
+                </button>
+              </div>
+
+              <div className="rounded-xl border border-[var(--pc-border)] bg-[var(--pc-elevated)] p-4">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--pc-text-muted)]">
+                  Instagram (DM / Feature Ideas)
+                </div>
+                <a
+                  href="https://instagram.com/__suman._.007"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="info-support-instagram"
+                  className="mt-1.5 block text-sm font-bold text-[#22D3EE] hover:underline"
+                >
+                  @__suman._.007
+                </a>
+                <button
+                  type="button"
+                  data-testid="copy-support-instagram-btn"
+                  onClick={() => void handleCopyContact('__suman._.007', 'instagram')}
+                  className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-[var(--pc-border-strong)] bg-[var(--pc-surface)] px-3 py-1.5 text-xs font-semibold text-[var(--pc-text)] hover:border-[#22D3EE]"
+                >
+                  {copiedField === 'instagram' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copiedField === 'instagram' ? 'Handle Copied!' : 'Copy Instagram'}
+                </button>
+              </div>
+            </div>
+
+            <p>Need to report a bug, fair-play concern, or suggest a new feature? Use the built-in <button type="button" onClick={() => onNavigate('report')} className="font-semibold text-[#8B5CF6] underline">Report a Problem &amp; Feature Requests</button> form or reach out directly via email or Instagram above.</p>
             <p>For gameplay rules and common questions, check the <button type="button" onClick={() => onNavigate('rules')} className="font-semibold text-[#22D3EE] underline">Game Rules</button> or <button type="button" onClick={() => onNavigate('faq')} className="font-semibold text-[#22D3EE] underline">FAQ</button>.</p>
           </div>
         )}
@@ -231,10 +295,59 @@ export const InfoPage: React.FC<InfoPageProps> = ({ slug, onBack, onNavigate }) 
             <header className="flex items-center gap-3 border-b border-[var(--pc-border)] pb-4">
               <Flag className="h-5 w-5 text-red-400" />
               <div>
-                <h1 className="text-xl font-bold text-[var(--pc-text)]">Report a Problem</h1>
-                <p className="text-xs text-[var(--pc-text-muted)]">Report a bug, match issue, or fair-play concern</p>
+                <h1 className="text-xl font-bold text-[var(--pc-text)]">Report a Problem &amp; Feature Requests</h1>
+                <p className="text-xs text-[var(--pc-text-muted)]">Report a bug, fair-play concern, or send a new feature request</p>
               </div>
             </header>
+
+            <div className="grid gap-3 sm:grid-cols-2 rounded-xl border border-[var(--pc-border)] bg-[var(--pc-elevated)] p-3.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--pc-text-muted)]">
+                    Direct Email
+                  </div>
+                  <a
+                    href="mailto:sumanofficial.dev@gmail.com"
+                    className="block truncate font-bold text-[#A78BFA] hover:underline"
+                  >
+                    sumanofficial.dev@gmail.com
+                  </a>
+                </div>
+                <button
+                  type="button"
+                  data-testid="report-copy-email-btn"
+                  onClick={() => void handleCopyContact('sumanofficial.dev@gmail.com', 'email')}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--pc-border-strong)] bg-[var(--pc-surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--pc-text)]"
+                >
+                  {copiedField === 'email' ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                  {copiedField === 'email' ? 'Copied!' : 'Copy'}
+                </button>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--pc-text-muted)]">
+                    Instagram
+                  </div>
+                  <a
+                    href="https://instagram.com/__suman._.007"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="block truncate font-bold text-[#22D3EE] hover:underline"
+                  >
+                    @__suman._.007
+                  </a>
+                </div>
+                <button
+                  type="button"
+                  data-testid="report-copy-instagram-btn"
+                  onClick={() => void handleCopyContact('__suman._.007', 'instagram')}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--pc-border-strong)] bg-[var(--pc-surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--pc-text)]"
+                >
+                  {copiedField === 'instagram' ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                  {copiedField === 'instagram' ? 'Copied!' : 'Copy'}
+                </button>
+              </div>
+            </div>
 
             <form onSubmit={handleReportSubmit} className="space-y-4">
               <div className="grid gap-4 sm:grid-cols-2">
@@ -248,6 +361,7 @@ export const InfoPage: React.FC<InfoPageProps> = ({ slug, onBack, onNavigate }) 
                     className="w-full rounded-lg border border-[var(--pc-border-strong)] bg-[var(--pc-bg)] px-3 py-2 text-sm text-[var(--pc-text)]"
                   >
                     <option value="other">Bug / Technical Issue</option>
+                    <option value="feature_request">New Feature Request</option>
                     <option value="cheating">Fair-Play / Suspected Engine Use</option>
                     <option value="stalling">Intentional Stalling</option>
                     <option value="harassment">Unsporting Behavior</option>
@@ -276,7 +390,7 @@ export const InfoPage: React.FC<InfoPageProps> = ({ slug, onBack, onNavigate }) 
                   rows={4}
                   value={reportDetails}
                   onChange={(e) => setReportDetails(e.target.value)}
-                  placeholder="Describe what happened, including match ID or steps to reproduce…"
+                  placeholder="Describe what happened, or share your new feature idea…"
                   className="w-full rounded-lg border border-[var(--pc-border-strong)] bg-[var(--pc-bg)] px-3 py-2 text-sm text-[var(--pc-text)]"
                 />
               </div>
@@ -298,7 +412,7 @@ export const InfoPage: React.FC<InfoPageProps> = ({ slug, onBack, onNavigate }) 
                 disabled={submitting}
                 className="rounded-lg bg-[#8B5CF6] px-4 py-2 text-xs font-bold text-white transition hover:bg-[#7C3AED] disabled:opacity-50"
               >
-                {submitting ? 'Submitting…' : 'Submit Report'}
+                {submitting ? 'Submitting…' : 'Submit Report / Request'}
               </button>
             </form>
           </div>

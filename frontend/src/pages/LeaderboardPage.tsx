@@ -103,21 +103,21 @@ export const LeaderboardPage: React.FC<LeaderboardPageProps> = ({ onSelectPlayer
           type="text"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search registered players by username or display name…"
+          placeholder="Search registered players by name…"
           className="w-full rounded-xl border border-[var(--pc-border)] bg-[var(--pc-surface)] py-2.5 pr-4 pl-10 text-xs text-[var(--pc-text)] placeholder:text-[var(--pc-text-muted)] focus:border-[#8B5CF6] focus:outline-none"
         />
       </div>
 
-      {/* Standings Table */}
+      {/* Standings Table (Strictly Name & Pts — zero email visibility) */}
       <div className="overflow-hidden rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)]">
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
+          <table className="w-full text-left text-xs" data-testid="rankings-table">
             <thead>
               <tr className="border-b border-[var(--pc-border)] bg-[var(--pc-bg)]/60 text-[11px] uppercase tracking-wider text-[var(--pc-text-muted)]">
                 <th className="px-4 py-3">Rank</th>
-                <th className="px-4 py-3">Player</th>
+                <th className="px-4 py-3">Name</th>
                 <th className="px-4 py-3">Division</th>
-                <th className="px-4 py-3 text-right">Elo</th>
+                <th className="px-4 py-3 text-right">Pts</th>
                 {period !== 'global' && <th className="px-4 py-3 text-right">Period Δ</th>}
                 <th className="px-4 py-3 text-right">Record</th>
                 <th className="px-4 py-3 text-right">Win %</th>
@@ -158,10 +158,7 @@ export const LeaderboardPage: React.FC<LeaderboardPageProps> = ({ onSelectPlayer
                           >
                             {pl.display_name.slice(0, 2).toUpperCase()}
                           </span>
-                          <div>
-                            <div className="font-bold text-[var(--pc-text)]">{pl.display_name}</div>
-                            <div className="text-[10px] text-[var(--pc-text-muted)]">@{pl.username}</div>
-                          </div>
+                          <div className="font-bold text-[var(--pc-text)]">{pl.display_name}</div>
                         </div>
                       </td>
                       <td className="px-4 py-3">
@@ -177,7 +174,7 @@ export const LeaderboardPage: React.FC<LeaderboardPageProps> = ({ onSelectPlayer
                         </span>
                       </td>
                       <td className="px-4 py-3 text-right font-mono-num font-extrabold text-[#A78BFA]">
-                        {pl.elo_rating}
+                        {pl.elo_rating} pts
                       </td>
                       {period !== 'global' && (
                         <td

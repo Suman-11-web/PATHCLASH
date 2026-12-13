@@ -5,11 +5,17 @@ import uuid
 
 from django.conf import settings
 from django.db import models
+from django.db.models import Q
+from django.utils import timezone
 
 
 def generate_room_code() -> str:
     alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
     return "".join(secrets.choice(alphabet) for _ in range(6))
+
+
+ACTIVE_ROOM_STATUSES = ("waiting", "ready", "starting")
+ACTIVE_MEMBER_STATUSES = ("JOINED", "READY", "TEMPORARILY_DISCONNECTED")
 
 
 class GameRoom(models.Model):
@@ -21,15 +27,21 @@ class GameRoom(models.Model):
         ("tournament", "Tournament"),
     ]
     STATUS_CHOICES = [
-        ("waiting", "Waiting"),
+        ("waiting", "WAITING"),
+        ("ready", "READY"),
+        ("starting", "STARTING"),
+        ("started", "STARTED"),
         ("active", "Active"),
         ("finished", "Finished"),
+        ("cancelled", "CANCELLED"),
+        ("expired", "EXPIRED"),
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     code = models.CharField(max_length=8, unique=True, default=generate_room_code, db_index=True)
     mode = models.CharField(max_length=16, choices=MODE_CHOICES, default="friend", db_index=True)
     status = models.CharField(max_length=16, choices=STATUS_CHOICES, default="waiting", db_index=True)
+    room_version = models.PositiveIntegerField(default=1)
     player_count = models.PositiveSmallIntegerField(default=2)
     board_size = models.PositiveSmallIntegerField(default=9)
     walls_per_player = models.PositiveSmallIntegerField(default=10)
@@ -40,6 +52,16 @@ class GameRoom(models.Model):
         settings.AUTH_USER_MODEL,
         on_delete=models.CASCADE,
         related_name="hosted_rooms",
+    )
+    previous_host_name = models.CharField(max_length=40, blank=True, default="")
+    host_migrated_at = models.DateTimeField(null=True, blank=True)
+    start_countdown_until = models.DateTimeField(null=True, blank=True)
+    started_match = models.OneToOneField(
+        "GameMatch",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="source_room",
     )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -55,6 +77,13 @@ class GameRoom(models.Model):
 
 
 class RoomParticipant(models.Model):
+    MEMBER_STATUS_CHOICES = [
+        ("JOINED", "Joined"),
+        ("READY", "Ready"),
+        ("TEMPORARILY_DISCONNECTED", "Temporarily Disconnected"),
+        ("LEFT", "Left"),
+    ]
+
     room = models.ForeignKey(GameRoom, on_delete=models.CASCADE, related_name="participants")
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -62,14 +91,27 @@ class RoomParticipant(models.Model):
         related_name="room_participations",
     )
     seat = models.PositiveSmallIntegerField(default=0)
+    status = models.CharField(
+        max_length=28, choices=MEMBER_STATUS_CHOICES, default="JOINED", db_index=True
+    )
     is_ready = models.BooleanField(default=False)
+    last_heartbeat_at = models.DateTimeField(default=timezone.now, db_index=True)
     joined_at = models.DateTimeField(auto_now_add=True)
+    left_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ["seat", "joined_at"]
         constraints = [
-            models.UniqueConstraint(fields=["room", "user"], name="unique_user_per_room"),
-            models.UniqueConstraint(fields=["room", "seat"], name="unique_seat_per_room"),
+            models.UniqueConstraint(
+                fields=["room", "user"],
+                condition=Q(status__in=["JOINED", "READY", "TEMPORARILY_DISCONNECTED"]),
+                name="unique_active_user_per_room",
+            ),
+            models.UniqueConstraint(
+                fields=["room", "seat"],
+                condition=Q(status__in=["JOINED", "READY", "TEMPORARILY_DISCONNECTED"]),
+                name="unique_active_seat_per_room",
+            ),
         ]
 
 
@@ -77,6 +119,8 @@ class GameMatch(models.Model):
     STATUS_CHOICES = [
         ("playing", "Playing"),
         ("finished", "Finished"),
+        ("abandoned", "Abandoned"),
+        ("cancelled", "Cancelled"),
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -203,10 +247,63 @@ class GameMove(models.Model):
     action_type = models.CharField(max_length=8, choices=ACTION_CHOICES)
     payload = models.JSONField(default=dict)
     notation = models.CharField(max_length=16)
+    client_action_id = models.CharField(max_length=64, null=True, blank=True, db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         ordering = ["ply"]
         constraints = [
             models.UniqueConstraint(fields=["match", "ply"], name="unique_ply_per_match"),
+            models.UniqueConstraint(
+                fields=["match", "client_action_id"],
+                condition=Q(client_action_id__isnull=False),
+                name="unique_client_action_per_match",
+            ),
+        ]
+
+
+class MatchRematchRequest(models.Model):
+    STATUS_CHOICES = [
+        ("pending", "Pending"),
+        ("accepted", "Accepted"),
+        ("declined", "Declined"),
+        ("cancelled", "Cancelled"),
+        ("expired", "Expired"),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    match = models.ForeignKey(GameMatch, on_delete=models.CASCADE, related_name="rematch_requests")
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="rematch_requests_created",
+    )
+    status = models.CharField(max_length=16, choices=STATUS_CHOICES, default="pending", db_index=True)
+    accepted_user_ids = models.JSONField(default=list)
+    declined_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="rematch_requests_declined",
+    )
+    resulting_match = models.OneToOneField(
+        GameMatch,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="originating_rematch_request",
+    )
+    expires_at = models.DateTimeField(db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["match"],
+                condition=Q(status="pending"),
+                name="unique_pending_rematch_per_match",
+            ),
         ]

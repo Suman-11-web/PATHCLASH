@@ -10,7 +10,13 @@ interface AuthState {
   error: string | null;
 
   register: (username: string, password: string, displayName?: string) => Promise<boolean>;
-  login: (username: string, password: string) => Promise<boolean>;
+  registerWithEmail: (
+    displayName: string,
+    email: string,
+    password: string,
+    avatarColor?: string
+  ) => Promise<boolean>;
+  login: (identifier: string, password: string) => Promise<boolean>;
   continueAsGuest: (displayName?: string) => Promise<boolean>;
   setPlayerIdentity: (displayName: string, avatarColor?: string) => Promise<boolean>;
   ensureSession: () => Promise<string | null>;
@@ -42,10 +48,50 @@ export const useAuthStore = create<AuthState>()(
         }
       },
 
-      login: async (username, password) => {
+      registerWithEmail: async (displayName, email, password, avatarColor) => {
+        const cleanName = displayName.trim();
+        const cleanEmail = email.trim().toLowerCase();
+        if (cleanName.length < 2 || cleanName.length > 24) {
+          set({ error: 'Display name must be between 2 and 24 characters.' });
+          return false;
+        }
+        if (!cleanEmail || !cleanEmail.includes('@')) {
+          set({ error: 'Please enter a valid email address.' });
+          return false;
+        }
+        if (password.length < 8) {
+          set({ error: 'Password must be at least 8 characters long.' });
+          return false;
+        }
         set({ loading: true, error: null });
         try {
-          const res = await api.login(username, password);
+          const existingToken = get().token;
+          const isCurrentGuest = Boolean(existingToken && get().profile?.is_guest);
+          const res = await api.registerWithEmail(
+            {
+              display_name: cleanName,
+              email: cleanEmail,
+              password,
+              ...(avatarColor ? { avatar_color: avatarColor } : {}),
+              upgrade_guest: isCurrentGuest,
+            },
+            isCurrentGuest ? existingToken : null
+          );
+          set({ token: res.token, profile: res.profile, loading: false });
+          return true;
+        } catch (err) {
+          set({
+            loading: false,
+            error: err instanceof Error ? err.message : 'Could not create permanent account.',
+          });
+          return false;
+        }
+      },
+
+      login: async (identifier, password) => {
+        set({ loading: true, error: null });
+        try {
+          const res = await api.login(identifier.trim(), password);
           set({ token: res.token, profile: res.profile, loading: false });
           return true;
         } catch (err) {

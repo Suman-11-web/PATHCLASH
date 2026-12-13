@@ -30,7 +30,19 @@ from .models import (
 
 User = get_user_model()
 USERNAME_RE = re.compile(r"^[a-zA-Z0-9_]{3,24}$")
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 AVATAR_COLORS = ("#8B5CF6", "#22D3EE", "#22C55E", "#F59E0B", "#EC4899", "#60A5FA")
+
+
+def _generate_unique_username(display_name: str, email: str = "") -> str:
+    seed = re.sub(r"[^a-zA-Z0-9_]", "", (display_name or email.split("@")[0] or "player").replace(" ", "_")).lower()
+    if len(seed) < 3:
+        seed = f"player_{seed}" if seed else "player"
+    base = seed[:17]
+    candidate = base
+    while User.objects.filter(username__iexact=candidate).exists():
+        candidate = f"{base[:16]}_{secrets.token_hex(2)}"
+    return candidate
 
 
 def serialize_profile(profile: PlayerProfile, *, include_private: bool = False) -> dict:
@@ -52,6 +64,7 @@ def serialize_profile(profile: PlayerProfile, *, include_private: bool = False) 
         "win_rate": win_rate,
     }
     if include_private:
+        data["email"] = profile.user.email or None
         data["is_staff"] = bool(profile.user.is_staff)
         data["is_superuser"] = bool(profile.user.is_superuser)
         data["is_suspended"] = bool(profile.is_suspended)
@@ -89,35 +102,113 @@ class RegisterView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        username = str(request.data.get("username", "")).strip()
+        raw_username = str(request.data.get("username", "")).strip()
+        email = str(request.data.get("email", "")).strip().lower()
         password = str(request.data.get("password", ""))
-        display_name = str(request.data.get("display_name", username)).strip() or username
+        display_name = str(request.data.get("display_name", raw_username)).strip()
+        avatar_color = str(request.data.get("avatar_color", "")).strip()
+        upgrade_guest = bool(request.data.get("upgrade_guest", False))
 
-        if not USERNAME_RE.match(username):
+        if email and not EMAIL_RE.match(email):
+            return Response(
+                {"error": "Please enter a valid email address."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if not raw_username and not email:
+            return Response(
+                {"error": "Email or username is required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if not display_name:
+            display_name = raw_username or (email.split("@")[0] if email else "Player")
+
+        if len(display_name) < 2 or len(display_name) > 24:
+            return Response(
+                {"error": "Display name must be between 2 and 24 characters."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if raw_username and not USERNAME_RE.match(raw_username):
             return Response(
                 {"error": "Username must be 3-24 characters (letters, numbers, underscores)."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+
         if len(password) < 8:
             return Response(
                 {"error": "Password must be at least 8 characters long."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        if User.objects.filter(username__iexact=username).exists():
-            return Response(
-                {"error": "That username is already taken."},
-                status=status.HTTP_409_CONFLICT,
-            )
+
+        # Check if upgrading an existing authenticated guest session in-place
+        can_upgrade_guest = False
+        existing_guest_profile = None
+        if upgrade_guest and request.user and request.user.is_authenticated:
+            existing_guest_profile = get_or_create_profile(request.user)
+            if existing_guest_profile.is_guest:
+                can_upgrade_guest = True
+
+        exclude_user_id = request.user.id if can_upgrade_guest else None
+
+        if email:
+            email_qs = User.objects.filter(email__iexact=email)
+            if exclude_user_id is not None:
+                email_qs = email_qs.exclude(id=exclude_user_id)
+            if email_qs.exists():
+                return Response(
+                    {"error": "An account with this email already exists. Please sign in instead."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+
+        if raw_username:
+            uname_qs = User.objects.filter(username__iexact=raw_username)
+            if exclude_user_id is not None:
+                uname_qs = uname_qs.exclude(id=exclude_user_id)
+            if uname_qs.exists():
+                return Response(
+                    {"error": "That username is already taken."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            username = raw_username
+        else:
+            username = _generate_unique_username(display_name, email)
 
         with transaction.atomic():
-            user = User.objects.create_user(username=username, password=password)
-            profile = PlayerProfile.objects.create(
-                user=user,
-                display_name=display_name[:40],
-                is_guest=False,
-                avatar_color=AVATAR_COLORS[user.id % len(AVATAR_COLORS)],
-            )
-            token, _ = Token.objects.get_or_create(user=user)
+            if can_upgrade_guest and existing_guest_profile is not None:
+                user = request.user
+                user.username = username
+                if email:
+                    user.email = email
+                user.set_password(password)
+                user.save(update_fields=["username", "email", "password"])
+                existing_guest_profile.display_name = display_name[:24]
+                existing_guest_profile.is_guest = False
+                if re.match(r"^#[0-9a-fA-F]{6}$", avatar_color):
+                    existing_guest_profile.avatar_color = avatar_color
+                existing_guest_profile.save(update_fields=["display_name", "is_guest", "avatar_color"])
+                profile = existing_guest_profile
+                Token.objects.filter(user=user).delete()
+                token = Token.objects.create(user=user)
+            else:
+                user = User.objects.create_user(
+                    username=username,
+                    email=email,
+                    password=password,
+                )
+                chosen_color = (
+                    avatar_color
+                    if re.match(r"^#[0-9a-fA-F]{6}$", avatar_color)
+                    else AVATAR_COLORS[user.id % len(AVATAR_COLORS)]
+                )
+                profile = PlayerProfile.objects.create(
+                    user=user,
+                    display_name=display_name[:24],
+                    is_guest=False,
+                    avatar_color=chosen_color,
+                )
+                token, _ = Token.objects.get_or_create(user=user)
 
         return Response(
             {"token": token.key, "profile": serialize_profile(profile, include_private=True)},
@@ -129,13 +220,29 @@ class LoginView(APIView):
     throttle_scope = "auth"
 
     def post(self, request):
-        username = str(request.data.get("username", "")).strip()
+        identifier = str(
+            request.data.get("email")
+            or request.data.get("identifier")
+            or request.data.get("username")
+            or ""
+        ).strip()
         password = str(request.data.get("password", ""))
 
-        user = authenticate(username=username, password=password)
+        user = None
+        if "@" in identifier:
+            matched_user = User.objects.filter(email__iexact=identifier).first()
+            if matched_user:
+                user = authenticate(username=matched_user.username, password=password)
+        else:
+            user = authenticate(username=identifier, password=password)
+            if user is None and identifier:
+                matched_user = User.objects.filter(email__iexact=identifier).first()
+                if matched_user:
+                    user = authenticate(username=matched_user.username, password=password)
+
         if user is None:
             return Response(
-                {"error": "Invalid username or password."},
+                {"error": "Invalid email/username or password."},
                 status=status.HTTP_401_UNAUTHORIZED,
             )
 

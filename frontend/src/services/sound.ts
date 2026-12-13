@@ -1,6 +1,6 @@
 import { Howler } from 'howler';
 
-type SoundKind = 'pawn' | 'wall' | 'invalid' | 'win' | 'undo' | 'click';
+type SoundKind = 'pawn' | 'wall' | 'invalid' | 'win' | 'defeat' | 'draw' | 'undo' | 'click';
 export type SoundPackId = 'tactical' | 'wood' | 'synth' | 'minimal';
 
 class SoundManager {
@@ -112,6 +112,40 @@ class SoundManager {
           g.connect(ctx.destination);
           o.start(now + idx * 0.08);
           o.stop(now + idx * 0.08 + 0.26);
+        });
+        break;
+      }
+      case 'defeat': {
+        // Subtle, calm descending minor cadence — never harsh
+        const notes = [392.0, 349.23, 293.66];
+        notes.forEach((freq, idx) => {
+          const o = ctx.createOscillator();
+          const g = ctx.createGain();
+          o.type = 'sine';
+          o.frequency.setValueAtTime(freq * pitchMult, now + idx * 0.11);
+          g.gain.setValueAtTime(0.075 * volMult, now + idx * 0.11);
+          g.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.11 + 0.28);
+          o.connect(g);
+          g.connect(ctx.destination);
+          o.start(now + idx * 0.11);
+          o.stop(now + idx * 0.11 + 0.3);
+        });
+        break;
+      }
+      case 'draw': {
+        // Balanced neutral two-tone chime
+        const notes = [440.0, 523.25];
+        notes.forEach((freq, idx) => {
+          const o = ctx.createOscillator();
+          const g = ctx.createGain();
+          o.type = 'triangle';
+          o.frequency.setValueAtTime(freq * pitchMult, now + idx * 0.1);
+          g.gain.setValueAtTime(0.08 * volMult, now + idx * 0.1);
+          g.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.1 + 0.22);
+          o.connect(g);
+          g.connect(ctx.destination);
+          o.start(now + idx * 0.1);
+          o.stop(now + idx * 0.1 + 0.24);
         });
         break;
       }
