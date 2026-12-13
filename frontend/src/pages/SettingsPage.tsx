@@ -139,8 +139,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
   return (
     <div className="mx-auto w-full max-w-6xl space-y-6 overflow-x-clip px-3.5 py-5 pb-floating-nav sm:px-6 lg:pb-10">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="min-w-0 flex-1">
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+        <div className="w-full min-w-0 lg:flex-1">
           <h1 className="flex items-center gap-2.5 text-xl font-extrabold tracking-tight text-[var(--pc-text)] sm:text-2xl">
             <Palette className="h-6 w-6 shrink-0 text-[#8B5CF6]" />
             <span>Board Studio &amp; Strategy Sandbox</span>
@@ -148,11 +148,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           <p className="mt-1 text-sm text-[var(--pc-text-muted)]">
             Customize themes, pawns, walls, and audio — or build custom 2P/4P tactical boards in the Strategy Sandbox.
           </p>
-          <div className="mt-3 grid w-full grid-cols-2 rounded-lg border border-[var(--pc-border)] bg-[var(--pc-surface)] p-1 sm:inline-flex sm:w-auto">
+          <div className="mt-3 grid w-full grid-cols-2 gap-1 rounded-xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-1 sm:inline-flex sm:w-auto">
             <button
               type="button"
               onClick={() => setActiveTab('studio')}
-              className={`rounded-md px-2.5 py-1.5 text-xs font-bold transition sm:px-3.5 ${
+              className={`rounded-lg px-2.5 py-2 text-center text-xs font-bold leading-tight transition sm:px-3.5 sm:py-1.5 ${
                 activeTab === 'studio'
                   ? 'bg-[#8B5CF6] text-white'
                   : 'text-[var(--pc-text-muted)] hover:text-[var(--pc-text)]'
@@ -164,7 +164,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               type="button"
               data-testid="sandbox-tab-btn"
               onClick={() => setActiveTab('sandbox')}
-              className={`rounded-md px-2.5 py-1.5 text-xs font-bold transition sm:px-3.5 ${
+              className={`rounded-lg px-2.5 py-2 text-center text-xs font-bold leading-tight transition sm:px-3.5 sm:py-1.5 ${
                 activeTab === 'sandbox'
                   ? 'bg-[#22D3EE] text-slate-950'
                   : 'text-[var(--pc-text-muted)] hover:text-[var(--pc-text)]'
@@ -175,24 +175,24 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto">
           <button
             onClick={handleReset}
-            className="flex items-center gap-1.5 rounded-xl border border-[var(--pc-border)] px-3.5 py-2 text-xs font-semibold text-[var(--pc-muted)] hover:text-[var(--pc-text)]"
+            className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-[var(--pc-border)] px-3.5 py-2 text-xs font-semibold text-[var(--pc-muted)] hover:text-[var(--pc-text)] sm:flex-initial"
           >
-            <RotateCcw className="h-3.5 w-3.5" />
+            <RotateCcw className="h-3.5 w-3.5 shrink-0" />
             Reset Defaults
           </button>
           <button
             onClick={handleApply}
             data-testid="apply-studio-btn"
-            className={`flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white transition ${
+            className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white transition sm:flex-initial ${
               hasChanges
                 ? 'bg-[#8B5CF6] hover:bg-[#7C3AED] shadow-lg shadow-[#8B5CF6]/25'
                 : 'bg-emerald-600/80'
             }`}
           >
-            <Check className="h-4 w-4" />
+            <Check className="h-4 w-4 shrink-0" />
             {savedNotice ? 'Applied!' : hasChanges ? 'Apply Changes' : 'Saved'}
           </button>
         </div>

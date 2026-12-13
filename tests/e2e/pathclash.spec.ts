@@ -221,12 +221,21 @@ test.describe('PathClash Phase 1, 2 & 3 E2E Suite', () => {
           await mPage.getByTestId('mobile-you-sheet').getByText('Board Studio').click();
           await expect(mPage.getByRole('heading', { name: /Board Studio/i })).toBeVisible();
           await mPage.waitForTimeout(250);
-          const studioClipped = await mPage.evaluate(() => {
+          const studioLayout = await mPage.evaluate(() => {
             const vw = window.innerWidth;
-            const els = Array.from(document.querySelectorAll('main section, main section button'));
-            return els.some((el) => el.getBoundingClientRect().right > vw + 1);
+            const els = Array.from(document.querySelectorAll('main section, main section button, main h1'));
+            const clipped = els.some((el) => el.getBoundingClientRect().right > vw + 1);
+            const h1 = document.querySelector('main h1');
+            const h1Width = h1 ? h1.getBoundingClientRect().width : 0;
+            const tabOverflow = Array.from(document.querySelectorAll('main button')).some(
+              (btn) => btn.scrollWidth > btn.clientWidth + 2
+            );
+            return { clipped, h1Width, tabOverflow };
           });
-          expect(studioClipped).toBe(false);
+          expect(studioLayout.clipped).toBe(false);
+          expect(studioLayout.h1Width).toBeGreaterThanOrEqual(320);
+          expect(studioLayout.tabOverflow).toBe(false);
+          await mPage.screenshot({ path: '/tmp/pathclash-verify/mobile-settings-page.png' });
           // Switch to Strategy Sandbox tab & verify zero overflow
           await mPage.getByTestId('sandbox-tab-btn').click();
           await expect(mPage.getByTestId('strategy-sandbox')).toBeVisible();
