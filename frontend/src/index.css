@@ -228,3 +228,45 @@ html.light input::placeholder,
 html.light textarea::placeholder {
   color: #64748B;
 }
+
+/* ============================================================================
+ * Ambient Background Emoji Flow (Medium Visibility, Behind Game Board)
+ * ============================================================================ */
+@keyframes pc-emoji-flow-up {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(0.82);
+  }
+  16% {
+    opacity: 0.42;
+    transform: translate3d(var(--pc-drift, 12px), -14vh, 0) scale(1.04);
+  }
+  74% {
+    opacity: 0.36;
+    transform: translate3d(calc(var(--pc-drift, 12px) * -0.6), -68vh, 0) scale(1.0);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--pc-drift, 12px), -90vh, 0) scale(0.9);
+  }
+}
+
+@keyframes pc-emoji-flow-down {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(0.82);
+  }
+  16% {
+    opacity: 0.42;
+    transform: translate3d(var(--pc-drift, 12px), 14vh, 0) scale(1.04);
+  }
+  74% {
+    opacity: 0.36;
+    transform: translate3d(calc(var(--pc-drift, 12px) * -0.6), 68vh, 0) scale(1.0);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--pc-drift, 12px), 90vh, 0) scale(0.9);
+  }
+}
+

@@ -3,6 +3,7 @@ import { api, APIError } from '../services/api';
 import type {
   LobbyStatsDTO,
   MatchHistoryItemDTO,
+  MatchReactionDTO,
   MatchmakingTicketDTO,
   OnlineMatchDTO,
   PlayerProfileDTO,
@@ -29,6 +30,8 @@ interface OnlineStoreState {
   // Active online / spectator match
   match: OnlineMatchDTO | null;
   clocksMs: number[];
+  reactions: MatchReactionDTO[];
+  lastReactionSeq: number;
   inputMode: InputMode;
   pendingWall: { row: number; col: number; orientation: WallOrientation } | null;
   submitting: boolean;
@@ -73,6 +76,7 @@ interface OnlineStoreState {
   acceptRematch: () => Promise<void>;
   declineRematch: () => Promise<void>;
   cancelRematch: () => Promise<void>;
+  sendReaction: (emoji: string, label?: string) => Promise<void>;
   leaveMatch: () => void;
 
   setInputMode: (mode: InputMode) => void;
@@ -102,6 +106,8 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
   room: null,
   match: null,
   clocksMs: [0, 0],
+  reactions: [],
+  lastReactionSeq: 0,
   inputMode: 'pawn',
   pendingWall: null,
   submitting: false,
@@ -502,9 +508,13 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
     try {
       const res = await api.getMatchState(matchId, undefined, token);
       if (!res.unchanged) {
+        const incoming = res.match.reactions ?? [];
+        const maxSeq = incoming.reduce((m, r) => Math.max(m, r.seq), 0);
         set({
           match: res.match,
           clocksMs: res.match.clocks_ms,
+          reactions: incoming,
+          lastReactionSeq: maxSeq,
           lastAnimatedPly: res.match.state.ply,
           reconnecting: false,
           backendOnline: true,
@@ -529,22 +539,38 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
   pollMatch: async () => {
     if (inFlightMatch) return;
     if (Date.now() < matchErrorBackoffUntil) return;
-    const { match, submitting } = get();
+    const { match, submitting, lastReactionSeq } = get();
     if (!match || submitting) return;
     inFlightMatch = true;
     const requestedMatchId = match.id;
     const requestedVersion = match.state_version;
     const token = useAuthStore.getState().token;
     try {
-      const res = await api.getMatchState(requestedMatchId, requestedVersion, token);
+      const res = await api.getMatchState(requestedMatchId, requestedVersion, token, lastReactionSeq);
       matchConsecutiveErrors = 0;
       matchErrorBackoffUntil = 0;
       const current = get().match;
       // Guard against stale/out-of-order responses
       if (!current || current.id !== requestedMatchId) return;
 
+      const mergeReactions = (incoming: MatchReactionDTO[] | undefined) => {
+        if (!incoming || incoming.length === 0) return {};
+        const prev = get().reactions;
+        const existingSeqs = new Set(prev.map((r) => r.seq));
+        const fresh = incoming.filter((r) => !existingSeqs.has(r.seq));
+        if (fresh.length === 0) return {};
+        const merged = [...prev, ...fresh].slice(-24);
+        const maxSeq = merged.reduce((m, r) => Math.max(m, r.seq), get().lastReactionSeq);
+        return { reactions: merged, lastReactionSeq: maxSeq };
+      };
+
       if (res.unchanged) {
-        set({ clocksMs: res.clocks_ms, backendOnline: true, reconnecting: false });
+        set({
+          clocksMs: res.clocks_ms,
+          backendOnline: true,
+          reconnecting: false,
+          ...mergeReactions(res.reactions),
+        });
         return;
       }
 
@@ -576,6 +602,7 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
         lastAnimatedPly: nextAnimatedPly,
         backendOnline: true,
         reconnecting: false,
+        ...mergeReactions(nextMatch.reactions),
         ...(isTerminal ? { inputMode: 'pawn' as const, pendingWall: null } : {}),
       });
 
@@ -733,7 +760,26 @@ export const useOnlineStore = create<OnlineStoreState>((set, get) => ({
   declineRematch: async () => get().requestRematch('decline'),
   cancelRematch: async () => get().requestRematch('cancel'),
 
-  leaveMatch: () => set({ match: null, pendingWall: null, inputMode: 'pawn', errorToast: null }),
+  sendReaction: async (emoji, label = '') => {
+    const { match } = get();
+    const token = useAuthStore.getState().token;
+    if (!match || !token || match.is_spectator) return;
+    try {
+      const res = await api.sendMatchReaction(match.id, emoji, label, token);
+      set((s) => {
+        if (s.reactions.some((r) => r.seq === res.reaction.seq)) return s;
+        return {
+          reactions: [...s.reactions, res.reaction].slice(-24),
+          lastReactionSeq: Math.max(s.lastReactionSeq, res.reaction.seq),
+        };
+      });
+    } catch {
+      // Non-blocking: ignore transient reaction errors
+    }
+  },
+
+  leaveMatch: () =>
+    set({ match: null, reactions: [], lastReactionSeq: 0, pendingWall: null, inputMode: 'pawn', errorToast: null }),
 
   setInputMode: (inputMode) => set({ inputMode, pendingWall: null }),
   setPendingWall: (pendingWall) => set({ pendingWall }),

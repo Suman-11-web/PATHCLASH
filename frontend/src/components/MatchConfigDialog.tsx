@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Bot, Cpu, Globe, Lock, Play, Shield, Users, X } from 'lucide-react';
-import type { AIDifficulty } from '../ai/types';
+import { BOT_PERSONALITIES, type AIDifficulty, type BotPersonality } from '../ai/types';
 
 export type ConfigDialogMode =
   | 'computer'
@@ -19,6 +19,7 @@ export interface MatchConfigResult {
   timeControlSec: number;
   incrementSec: number;
   aiDifficulty: AIDifficulty;
+  aiPersonality: BotPersonality;
   playerCount: 2 | 4;
   isPublic: boolean;
   localSeats: Array<'human' | AIDifficulty>;
@@ -32,6 +33,7 @@ interface MatchConfigDialogProps {
 }
 
 const TIME_PRESETS = [
+  { label: '1+0 Bullet', sec: 60, inc: 0 },
   { label: '3+2 Blitz', sec: 180, inc: 2 },
   { label: '5+3 Rapid', sec: 300, inc: 3 },
   { label: '10+5 Classical', sec: 600, inc: 5 },
@@ -68,6 +70,7 @@ export const MatchConfigDialog: React.FC<MatchConfigDialogProps> = ({
   const [timeControlSec, setTimeControlSec] = useState(300);
   const [incrementSec, setIncrementSec] = useState(3);
   const [aiDifficulty, setAiDifficulty] = useState<AIDifficulty>('casual');
+  const [aiPersonality, setAiPersonality] = useState<BotPersonality>('balanced');
   const [playerCount, setPlayerCount] = useState<2 | 4>(2);
   const [isPublic, setIsPublic] = useState(false);
   const [localSeats, setLocalSeats] = useState<Array<'human' | AIDifficulty>>([
@@ -107,6 +110,7 @@ export const MatchConfigDialog: React.FC<MatchConfigDialogProps> = ({
       timeControlSec,
       incrementSec,
       aiDifficulty,
+      aiPersonality,
       playerCount,
       isPublic,
       localSeats,
@@ -187,6 +191,29 @@ export const MatchConfigDialog: React.FC<MatchConfigDialogProps> = ({
               <p className="mt-1 text-[11px] text-[var(--pc-text-muted)]">
                 Selected: <strong className="text-[var(--pc-text)]">{AI_LEVELS.find((l) => l.id === aiDifficulty)?.label}</strong> — {AI_LEVELS.find((l) => l.id === aiDifficulty)?.hint}
               </p>
+
+              <div className="mt-3 mb-1.5 text-xs font-semibold text-[var(--pc-text-muted)]">
+                Bot Personality
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {BOT_PERSONALITIES.map((bp) => (
+                  <button
+                    key={bp.id}
+                    type="button"
+                    onClick={() => setAiPersonality(bp.id)}
+                    className={`rounded-lg border px-2.5 py-2 text-left transition ${
+                      aiPersonality === bp.id
+                        ? 'border-[#22D3EE] bg-[#22D3EE]/15 text-[var(--pc-text)]'
+                        : 'border-[var(--pc-border)] bg-[var(--pc-bg)] text-[var(--pc-text-muted)] hover:text-[var(--pc-text)]'
+                    }`}
+                  >
+                    <div className="text-[11px] font-bold">
+                      {bp.icon} {bp.label}
+                    </div>
+                    <div className="mt-0.5 text-[10px] opacity-80">{bp.tagline}</div>
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 

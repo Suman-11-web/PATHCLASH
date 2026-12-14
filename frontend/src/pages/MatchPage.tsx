@@ -21,10 +21,13 @@ import {
 import { createInitialState, getAllShortestDistances } from '../game-engine';
 import type { WallAnchor } from '../game-engine/boardGeometry';
 import type { WallOrientation } from '../game-engine/types';
+import { AmbientEmojiFlow, type AmbientReactionEvent } from '../components/AmbientEmojiFlow';
 import { FloatingWallGhost } from '../components/FloatingWallGhost';
 import { GameBoard } from '../components/GameBoard';
+import { MatchEmoteBar } from '../components/MatchEmoteBar';
 import { MatchResultModal, type MatchResultParticipant } from '../components/MatchResultModal';
 import { PlayerCard } from '../components/PlayerCard';
+import { soundManager } from '../services/sound';
 import { useInventoryWallDrag } from '../hooks/useInventoryWallDrag';
 import type { PlayerProfileDTO, ReplayBundleDTO } from '../services/api';
 import { useGameStore } from '../stores/useGameStore';
@@ -81,6 +84,35 @@ export const MatchPage: React.FC<MatchPageProps> = ({
   const [resultModalOpen, setResultModalOpen] = useState(false);
   const [resultPlayCelebration, setResultPlayCelebration] = useState(false);
   const autoOpenedFinishRef = useRef<string | null>(null);
+  const [localReactions, setLocalReactions] = useState<AmbientReactionEvent[]>([]);
+  const lastTickSecRef = useRef<number | null>(null);
+
+  const handleLocalReaction = useCallback(
+    (emoji: string, label = '') => {
+      const id = `local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const dir: 'up' | 'down' =
+        setup.mode === 'local' && game.currentPlayerIndex === 1 && !autoRotateLocal ? 'down' : 'up';
+      setLocalReactions((prev) => [
+        ...prev.slice(-14),
+        { id, emoji, label, direction: dir },
+      ]);
+      if (setup.mode === 'computer' && Math.random() < 0.65) {
+        const botReplies = ['🧠', '🔥', '👏', '⚡', '🎯'];
+        const reply = botReplies[Math.floor(Math.random() * botReplies.length)];
+        window.setTimeout(() => {
+          setLocalReactions((prev) => [
+            ...prev.slice(-14),
+            {
+              id: `bot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              emoji: reply,
+              direction: 'down',
+            },
+          ]);
+        }, 700);
+      }
+    },
+    [setup.mode, game.currentPlayerIndex, autoRotateLocal]
+  );
 
   const noMotion = reducedMotion || animationIntensity === 'off';
   const theme = BOARD_THEMES[boardTheme];
@@ -134,7 +166,7 @@ export const MatchPage: React.FC<MatchPageProps> = ({
     }
   };
 
-  // Live clock tick
+  // Live clock tick + subtle low-time audio pulse under 10s
   useEffect(() => {
     if (!hasClock || game.status !== 'playing') return;
     let last = performance.now();
@@ -145,6 +177,23 @@ export const MatchPage: React.FC<MatchPageProps> = ({
     }, 100);
     return () => window.clearInterval(timer);
   }, [hasClock, game.status, tickClock]);
+
+  const activeTickMs = clocksMs[game.currentPlayerIndex] ?? 0;
+  useEffect(() => {
+    if (!hasClock || game.status !== 'playing' || game.ply === 0) {
+      lastTickSecRef.current = null;
+      return;
+    }
+    if (activeTickMs > 0 && activeTickMs <= 10_000) {
+      const sec = Math.ceil(activeTickMs / 1000);
+      if (lastTickSecRef.current !== sec) {
+        lastTickSecRef.current = sec;
+        soundManager.play('tick');
+      }
+    } else {
+      lastTickSecRef.current = null;
+    }
+  }, [hasClock, game.status, game.ply, activeTickMs]);
 
   // Auto-dismiss error toast
   useEffect(() => {
@@ -327,9 +376,10 @@ export const MatchPage: React.FC<MatchPageProps> = ({
   );
 
   return (
-    <div className="mx-auto flex min-h-dvh w-full max-w-[1280px] flex-col justify-center gap-2 overflow-x-clip px-2.5 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-4 lg:flex-row lg:items-center lg:gap-6 lg:py-3">
+    <div className="relative mx-auto flex min-h-dvh w-full max-w-[1280px] flex-col justify-center gap-2 overflow-x-clip px-2.5 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-4 lg:flex-row lg:items-center lg:gap-6 lg:py-3">
+      <AmbientEmojiFlow events={localReactions} />
       {/* Center Gameplay Stage */}
-      <div className="flex flex-1 flex-col items-center justify-center gap-2">
+      <div className="relative z-10 flex flex-1 flex-col items-center justify-center gap-2">
         {/* Mobile Minimal Header */}
         <div className="flex w-full max-w-[min(560px,100%)] items-center justify-between lg:hidden">
           <button
@@ -574,6 +624,8 @@ export const MatchPage: React.FC<MatchPageProps> = ({
             </button>
           </div>
 
+          <MatchEmoteBar onSend={handleLocalReaction} compact />
+
           {/* Optional Mobile Collapsible Move History */}
           {mobileHistoryOpen && (
             <div className="max-h-36 overflow-y-auto rounded-xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-2">
@@ -610,7 +662,7 @@ export const MatchPage: React.FC<MatchPageProps> = ({
           <Minimize2 className="h-3.5 w-3.5" /> Exit Focus
         </button>
       ) : (
-        <aside className="hidden w-[336px] shrink-0 flex-col gap-3 rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-3.5 lg:flex">
+        <aside className="relative z-10 hidden w-[336px] shrink-0 flex-col gap-3 rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-3.5 lg:flex">
           {/* Panel Top Header */}
           <div className="flex items-center justify-between border-b border-[var(--pc-border)] pb-2.5">
             <button
@@ -819,6 +871,8 @@ export const MatchPage: React.FC<MatchPageProps> = ({
             </div>
             {renderWallControls(false)}
           </div>
+
+          <MatchEmoteBar onSend={handleLocalReaction} compact />
 
           {/* Desktop Compact Match Actions */}
           <div className="grid grid-cols-3 gap-1.5 pt-0.5">

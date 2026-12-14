@@ -219,6 +219,22 @@ export interface UnlockedAchievementDTO {
   icon: string;
 }
 
+export interface MatchReactionDTO {
+  seq: number;
+  seat: number;
+  sender_name: string;
+  emoji: string;
+  label?: string;
+  ts: number;
+}
+
+export interface HeadToHeadDTO {
+  p1_wins: number;
+  p2_wins: number;
+  draws: number;
+  total: number;
+}
+
 export interface OnlineMatchDTO {
   id: string;
   room_code: string | null;
@@ -248,6 +264,8 @@ export interface OnlineMatchDTO {
   rating_changes?: Record<string, RatingChangeDTO> | null;
   unlocked_achievements?: UnlockedAchievementDTO[];
   tournament_context?: TournamentContextDTO | null;
+  head_to_head?: HeadToHeadDTO | null;
+  reactions?: MatchReactionDTO[];
   created_at: string;
   finished_at?: string | null;
   duration_sec?: number | null;
@@ -673,13 +691,30 @@ export const api = {
     }),
 
   // Matches & Replay Studio
-  getMatchState: (matchId: string, sinceVersion?: number, token?: string | null) => {
-    const qs = sinceVersion !== undefined ? `?since_version=${sinceVersion}` : '';
+  getMatchState: (
+    matchId: string,
+    sinceVersion?: number,
+    token?: string | null,
+    sinceReactionSeq?: number
+  ) => {
+    const params = new URLSearchParams();
+    if (sinceVersion !== undefined) params.set('since_version', String(sinceVersion));
+    if (sinceReactionSeq !== undefined && sinceReactionSeq > 0) {
+      params.set('since_reaction_seq', String(sinceReactionSeq));
+    }
+    const qs = params.toString() ? `?${params.toString()}` : '';
     return request<
-      | { unchanged: true; state_version: number; clocks_ms: number[] }
+      | { unchanged: true; state_version: number; clocks_ms: number[]; reactions?: MatchReactionDTO[] }
       | { unchanged: false; match: OnlineMatchDTO }
     >(`/games/matches/${matchId}/state/${qs}`, { token });
   },
+
+  sendMatchReaction: (matchId: string, emoji: string, label: string, token: string) =>
+    request<{ reaction: MatchReactionDTO }>(`/games/matches/${matchId}/react/`, {
+      method: 'POST',
+      token,
+      body: { emoji, label },
+    }),
 
   submitMove: (
     matchId: string,

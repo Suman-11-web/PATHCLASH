@@ -22,12 +22,16 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
+import { getAllShortestDistances } from '../game-engine';
 import type { WallAnchor } from '../game-engine/boardGeometry';
 import type { MoveAction, WallOrientation } from '../game-engine/types';
+import { AmbientEmojiFlow, type AmbientReactionEvent } from '../components/AmbientEmojiFlow';
 import { FloatingWallGhost } from '../components/FloatingWallGhost';
 import { GameBoard } from '../components/GameBoard';
+import { MatchEmoteBar } from '../components/MatchEmoteBar';
 import { MatchResultModal, type MatchResultParticipant } from '../components/MatchResultModal';
 import { PlayerCard } from '../components/PlayerCard';
+import { soundManager } from '../services/sound';
 import { useInventoryWallDrag } from '../hooks/useInventoryWallDrag';
 import { copyToClipboard } from '../services/debug';
 import { useOnlineStore } from '../stores/useOnlineStore';
@@ -63,6 +67,7 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
 }) => {
   const match = useOnlineStore((s) => s.match);
   const clocksMs = useOnlineStore((s) => s.clocksMs);
+  const reactions = useOnlineStore((s) => s.reactions);
   const inputMode = useOnlineStore((s) => s.inputMode);
   const pendingWall = useOnlineStore((s) => s.pendingWall);
   const submitting = useOnlineStore((s) => s.submitting);
@@ -78,6 +83,7 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
   const acceptRematch = useOnlineStore((s) => s.acceptRematch);
   const declineRematch = useOnlineStore((s) => s.declineRematch);
   const cancelRematch = useOnlineStore((s) => s.cancelRematch);
+  const sendReaction = useOnlineStore((s) => s.sendReaction);
   const leaveMatch = useOnlineStore((s) => s.leaveMatch);
   const setInputMode = useOnlineStore((s) => s.setInputMode);
   const setPendingWall = useOnlineStore((s) => s.setPendingWall);
@@ -245,6 +251,43 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
     }, 150);
     return () => window.clearInterval(t);
   }, [match?.id, match?.status, match?.time_control_sec, tickLocalClock]);
+
+  const lastTickSecRef = useRef<number | null>(null);
+  const activeTickMs = match ? (clocksMs[match.state.currentPlayerIndex] ?? 0) : 0;
+  useEffect(() => {
+    if (!match || match.status !== 'playing' || match.time_control_sec <= 0 || match.state.ply === 0) {
+      lastTickSecRef.current = null;
+      return;
+    }
+    if (activeTickMs > 0 && activeTickMs <= 10_000) {
+      const sec = Math.ceil(activeTickMs / 1000);
+      if (lastTickSecRef.current !== sec) {
+        lastTickSecRef.current = sec;
+        soundManager.play('tick');
+      }
+    } else {
+      lastTickSecRef.current = null;
+    }
+  }, [match?.id, match?.status, match?.time_control_sec, match?.state.ply, activeTickMs]);
+
+  const liveDistances = useMemo(
+    () => (match ? getAllShortestDistances(match.state) : []),
+    [match?.state]
+  );
+
+  const ambientEvents = useMemo<AmbientReactionEvent[]>(() => {
+    if (!match) return [];
+    const is4P = match.player_count === 4 || match.state.players.length === 4;
+    const isRot = !is4P && match.viewer_seat === 1;
+    const myBottomSeat = isRot ? 1 : 0;
+    return reactions.map((r) => ({
+      id: `${match.id}-${r.seq}`,
+      emoji: r.emoji,
+      label: r.label,
+      senderName: r.sender_name,
+      direction: r.seat === myBottomSeat ? 'up' : 'down',
+    }));
+  }, [match?.id, match?.player_count, match?.viewer_seat, match?.state.players.length, reactions]);
 
   useEffect(() => {
     if (!errorToast) return;
@@ -423,9 +466,10 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
   );
 
   return (
-    <div className="mx-auto flex min-h-dvh w-full max-w-[1280px] flex-col justify-center gap-2 overflow-x-clip px-2.5 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-4 lg:flex-row lg:items-center lg:gap-6 lg:py-3">
+    <div className="relative mx-auto flex min-h-dvh w-full max-w-[1280px] flex-col justify-center gap-2 overflow-x-clip px-2.5 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-4 lg:flex-row lg:items-center lg:gap-6 lg:py-3">
+      <AmbientEmojiFlow events={ambientEvents} />
       {/* Center Gameplay Stage */}
-      <div className="flex flex-1 flex-col items-center justify-center gap-2">
+      <div className="relative z-10 flex flex-1 flex-col items-center justify-center gap-2">
         {/* Mobile Minimal Header */}
         <div className="flex w-full max-w-[min(560px,100%)] items-center justify-between lg:hidden">
           <button
@@ -540,15 +584,62 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
           </div>
         )}
 
-        {/* Spectator notice */}
+        {/* Spectator notice + Live Shortest-Path Advantage Bar */}
         {match.is_spectator && (
-          <div className="flex w-full max-w-[min(680px,100%)] items-center justify-between rounded-xl border border-[#22D3EE]/35 bg-[#22D3EE]/10 px-3 py-1.5 text-xs font-semibold text-[#22D3EE]">
-            <span className="flex items-center gap-2">
-              <Eye className="h-3.5 w-3.5" /> {isTerminal ? 'Match Complete (Spectator)' : 'Spectating Live Match'}
+          <div className="w-full max-w-[min(680px,100%)] space-y-1.5 rounded-xl border border-[#22D3EE]/35 bg-[#22D3EE]/10 px-3 py-2 text-xs font-semibold text-[#22D3EE]">
+            <div className="flex items-center justify-between">
+              <span className="flex items-center gap-2">
+                <Eye className="h-3.5 w-3.5" /> {isTerminal ? 'Match Complete (Spectator)' : 'Spectating Live Match'}
+              </span>
+              {(match.spectator_count ?? 0) > 0 && (
+                <span className="font-mono-num text-[11px]">{match.spectator_count} watching</span>
+              )}
+            </div>
+            {!isFourPlayer && liveDistances.length >= 2 && liveDistances[0] >= 0 && liveDistances[1] >= 0 && (() => {
+              const d0 = liveDistances[0];
+              const d1 = liveDistances[1];
+              const diff = d1 - d0;
+              const pctP0 = Math.max(12, Math.min(88, 50 + diff * 9));
+              const leader =
+                diff === 0
+                  ? 'Even race'
+                  : diff > 0
+                    ? `${match.players[0]?.display_name ?? 'P1'} +${diff} step${diff === 1 ? '' : 's'}`
+                    : `${match.players[1]?.display_name ?? 'P2'} +${Math.abs(diff)} step${Math.abs(diff) === 1 ? '' : 's'}`;
+              return (
+                <div className="space-y-1" data-testid="spectator-advantage-bar">
+                  <div className="flex items-center justify-between text-[10px] font-bold text-[var(--pc-text)]">
+                    <span>{match.players[0]?.display_name}: {d0} steps</span>
+                    <span className="text-[var(--pc-accent-2)]">{leader}</span>
+                    <span>{match.players[1]?.display_name}: {d1} steps</span>
+                  </div>
+                  <div className="flex h-2 w-full overflow-hidden rounded-full bg-[var(--pc-surface)]">
+                    <div
+                      className="h-full transition-all duration-300"
+                      style={{ width: `${pctP0}%`, backgroundColor: seatColors[0] ?? '#8B5CF6' }}
+                    />
+                    <div
+                      className="h-full flex-1 transition-all duration-300"
+                      style={{ backgroundColor: seatColors[1] ?? '#22D3EE' }}
+                    />
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+        )}
+
+        {/* Head-to-Head Rivalry Counter (2P Online Matches) */}
+        {!isFourPlayer && match.head_to_head && match.head_to_head.total > 0 && (
+          <div
+            data-testid="h2h-rivalry-badge"
+            className="flex w-full max-w-[min(680px,100%)] items-center justify-between rounded-xl border border-violet-500/30 bg-violet-500/10 px-3 py-1 text-[11px] font-semibold text-[var(--pc-text)]"
+          >
+            <span className="text-[var(--pc-muted)]">Head-to-Head Rivalry</span>
+            <span className="font-mono-num font-bold">
+              {match.players[bottomSeat]?.display_name}: {bottomSeat === 0 ? match.head_to_head.p1_wins : match.head_to_head.p2_wins} – {topSeat === 0 ? match.head_to_head.p1_wins : match.head_to_head.p2_wins} :{match.players[topSeat]?.display_name}
+              {match.head_to_head.draws > 0 ? ` (${match.head_to_head.draws}D)` : ''}
             </span>
-            {(match.spectator_count ?? 0) > 0 && (
-              <span className="font-mono-num text-[11px]">{match.spectator_count} watching</span>
-            )}
           </div>
         )}
 
@@ -727,6 +818,12 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
               </button>
             </div>
 
+            <MatchEmoteBar
+              onSend={(emoji, label) => void sendReaction(emoji, label)}
+              disabled={isTerminal}
+              compact
+            />
+
             {mobileHistoryOpen && (
               <div className="max-h-36 overflow-y-auto rounded-xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-2">
                 {movePairs.length === 0 ? (
@@ -763,7 +860,7 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
           <Minimize2 className="h-3.5 w-3.5" /> Exit Focus
         </button>
       ) : (
-        <aside className="hidden w-[336px] shrink-0 flex-col gap-3 rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-3.5 lg:flex">
+        <aside className="relative z-10 hidden w-[336px] shrink-0 flex-col gap-3 rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-3.5 lg:flex">
           <div className="flex items-center justify-between border-b border-[var(--pc-border)] pb-2.5">
             <button
               type="button"
@@ -871,6 +968,7 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
                 isWinner={match.status === 'finished' && match.winner_seat === topSeat}
                 clockMs={clocksMs[topSeat] ?? 0}
                 hasClock={hasClock}
+                eloRating={match.players[topSeat]?.elo_rating}
                 color={seatColors[topSeat] ?? theme.p1Color}
               />
             )}
@@ -925,6 +1023,7 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
               isWinner={match.status === 'finished' && match.winner_seat === bottomSeat}
               clockMs={clocksMs[bottomSeat] ?? 0}
               hasClock={hasClock}
+              eloRating={match.players[bottomSeat]?.elo_rating}
               color={seatColors[bottomSeat] ?? theme.p1Color}
             />
           )}
@@ -949,6 +1048,14 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
               </div>
               {renderWallControls(false)}
             </div>
+          )}
+
+          {!match.is_spectator && (
+            <MatchEmoteBar
+              onSend={(emoji, label) => void sendReaction(emoji, label)}
+              disabled={isTerminal}
+              compact
+            />
           )}
 
           {/* Desktop Match Controls */}

@@ -41,7 +41,8 @@ import {
   type ConfigDialogMode,
   type MatchConfigResult,
 } from '../components/MatchConfigDialog';
-import type { AIDifficulty } from '../ai/types';
+import { BOT_PERSONALITIES, type AIDifficulty, type BotPersonality } from '../ai/types';
+import { getDailyClashNumber, loadDailyClashRecord } from '../puzzles/dailyClash';
 import {
   api,
   type LobbyStatsDTO,
@@ -122,6 +123,10 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
   } = useOnlineStore();
 
   const [aiDifficulty, setAiDifficulty] = useState<AIDifficulty>('casual');
+  const [aiPersonality, setAiPersonality] = useState<BotPersonality>('balanced');
+  const [quickTimePreset, setQuickTimePreset] = useState<{ label: string; sec: number; inc: number }>({ label: '5+3', sec: 300, inc: 3 });
+  const dailyClashNum = getDailyClashNumber();
+  const dailySolvedToday = Boolean(loadDailyClashRecord()?.solved);
   const [joinCode, setJoinCode] = useState('');
   const [pasteFeedback, setPasteFeedback] = useState<string | null>(null);
   const [lobby, setLobby] = useState<LobbyStatsDTO | null>(null);
@@ -318,6 +323,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
         boardSize: cfg.boardSize,
         wallsPerPlayer: cfg.wallsPerPlayer,
         aiDifficulty: cfg.aiDifficulty,
+        aiPersonality: cfg.aiPersonality,
         aiSlots: cfg.playerCount === 4 ? [false, true, true, true] : [false, true],
         timeControl: buildTimeControl(cfg.timeControlSec, cfg.incrementSec),
       });
@@ -508,17 +514,46 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
               <HeroBoardArt compact />
             </div>
 
+            {/* Quick Time Control Presets (Bullet 1+0, Blitz 3+2, Rapid 5+3) */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--pc-text-muted)]">
+                Clock:
+              </span>
+              {[
+                { label: '1+0 Bullet', short: '1+0', sec: 60, inc: 0 },
+                { label: '3+2 Blitz', short: '3+2', sec: 180, inc: 2 },
+                { label: '5+3 Rapid', short: '5+3', sec: 300, inc: 3 },
+              ].map((tc) => {
+                const active = quickTimePreset.sec === tc.sec && quickTimePreset.inc === tc.inc;
+                return (
+                  <button
+                    key={tc.short}
+                    type="button"
+                    data-testid={`time-preset-${tc.short}`}
+                    onClick={() => setQuickTimePreset({ label: tc.short, sec: tc.sec, inc: tc.inc })}
+                    className={`rounded-lg border px-2.5 py-1 font-mono-num text-[11px] font-bold transition ${
+                      active
+                        ? 'border-[#8B5CF6] bg-[#8B5CF6]/18 text-[#7C3AED] dark:text-[#C4B5FD]'
+                        : 'border-[var(--pc-border)] bg-[var(--pc-surface)]/80 text-[var(--pc-text-muted)] hover:text-[var(--pc-text)]'
+                    }`}
+                  >
+                    {tc.label}
+                  </button>
+                );
+              })}
+            </div>
+
             {/* Clear CTA Hierarchy */}
             <div className="flex flex-wrap items-center gap-3 pt-1">
               <button
                 type="button"
                 data-testid="hero-quick-play-btn"
                 disabled={!isOnline || queueJoining}
-                onClick={() => void handleQuickPlay(300, 3)}
+                onClick={() => void handleQuickPlay(quickTimePreset.sec, quickTimePreset.inc)}
                 className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[#8B5CF6] px-5 py-2.5 text-sm font-bold text-white shadow-md transition hover:bg-[#7C3AED] disabled:opacity-50"
               >
                 <Zap className="h-4 w-4" />
-                {queueJoining ? 'Matching…' : 'Quick Play (5+3)'}
+                {queueJoining ? 'Matching…' : `Quick Play (${quickTimePreset.label})`}
               </button>
 
               <button
@@ -628,7 +663,27 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
               <PathBotArt className="h-16 w-24 shrink-0" />
             </div>
 
-            <div className="mt-5 flex flex-wrap items-center justify-between gap-2.5">
+            {/* Bot Personality Selector */}
+            <div className="mt-3 flex flex-wrap items-center gap-1">
+              {BOT_PERSONALITIES.map((bp) => (
+                <button
+                  key={bp.id}
+                  type="button"
+                  data-testid={`bot-personality-${bp.id}`}
+                  title={bp.tagline}
+                  onClick={() => setAiPersonality(bp.id)}
+                  className={`rounded-lg border px-2 py-1 text-[10px] font-bold transition ${
+                    aiPersonality === bp.id
+                      ? 'border-[#22D3EE] bg-[#22D3EE]/15 text-[#0E7490] dark:text-[#67E8F9]'
+                      : 'border-[var(--pc-border)] bg-[var(--pc-bg)] text-[var(--pc-text-muted)] hover:text-[var(--pc-text)]'
+                  }`}
+                >
+                  {bp.icon} {bp.shortLabel}
+                </button>
+              ))}
+            </div>
+
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2.5">
               <div className="flex items-center gap-1 rounded-xl border border-[var(--pc-border)] bg-[var(--pc-bg)] p-1">
                 {AI_PRESETS.map((lvl) => (
                   <button
@@ -660,7 +715,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                   type="button"
                   data-testid="play-computer-btn"
                   onClick={() => {
-                    startMatch({ mode: 'computer', aiDifficulty });
+                    startMatch({ mode: 'computer', aiDifficulty, aiPersonality });
                     onEnterOfflineMatch();
                   }}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--pc-elevated)] px-4 py-2.5 text-xs font-bold text-[var(--pc-text)] ring-1 ring-[var(--pc-border-strong)] transition hover:bg-[#8B5CF6] hover:text-white hover:ring-[#8B5CF6]"
@@ -1117,13 +1172,14 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
 
                     <button
                       type="button"
+                      data-testid="watch-live-btn"
                       onClick={async () => {
                         const ok = await loadMatch(m.id);
                         if (ok) onEnterOnlineMatch();
                       }}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--pc-border-strong)] bg-[var(--pc-elevated)] px-3 py-1.5 text-xs font-bold text-[var(--pc-text)] transition hover:border-[#22D3EE] hover:text-[#67E8F9]"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#22D3EE]/45 bg-[#22D3EE]/12 px-3 py-1.5 text-xs font-bold text-[#0E7490] transition hover:bg-[#22D3EE]/22 dark:text-[#67E8F9]"
                     >
-                      <Eye className="h-3.5 w-3.5" /> Watch
+                      <Eye className="h-3.5 w-3.5" /> Watch Live
                     </button>
                   </div>
                 ))}
@@ -1167,26 +1223,27 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
               <Flame className="h-5 w-5" />
             </span>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm font-extrabold text-[var(--pc-text)]">
-                  Daily Tactical Challenge
+                  Daily Clash #{dailyClashNum}
                 </h2>
-                <span className="rounded-md bg-[#FBBF24]/15 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#FBBF24]">
-                  Barricade Drill
+                <span className="rounded-md bg-[#FBBF24]/15 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-[#FBBF24]">
+                  {dailySolvedToday ? 'Solved Today ✓' : 'Global Daily Puzzle'}
                 </span>
               </div>
               <p className="mt-0.5 text-xs text-[var(--pc-text-muted)]">
-                Find the winning wall or tempo jump in curated tactical positions to sharpen your path-reading.
+                One seeded board for everyone each day — build your streak and share your spoiler-free grid card.
               </p>
             </div>
           </div>
 
           <button
             type="button"
+            data-testid="daily-clash-cta-btn"
             onClick={onOpenPuzzles}
-            className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#FBBF24]/16 px-4 py-2 text-xs font-bold text-[#FBBF24] ring-1 ring-[#FBBF24]/35 transition hover:bg-[#FBBF24] hover:text-slate-950"
+            className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#FBBF24]/16 px-4 py-2 text-xs font-bold text-amber-700 ring-1 ring-[#FBBF24]/40 transition hover:bg-[#FBBF24] hover:text-slate-950 dark:text-[#FBBF24]"
           >
-            <Puzzle className="h-4 w-4" /> Solve Today&apos;s Puzzle
+            <Puzzle className="h-4 w-4" /> {dailySolvedToday ? 'View Share Card' : 'Play Daily Clash'}
           </button>
         </div>
       </section>

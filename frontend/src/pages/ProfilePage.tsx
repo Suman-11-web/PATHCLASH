@@ -26,6 +26,7 @@ import {
   type RatingHistoryPointDTO,
 } from '../services/api';
 import { useAuthStore } from '../stores/useAuthStore';
+import { getEarnableCosmetics, getRankTier, getTierProgressPercent } from '../utils/ranks';
 
 const AVATAR_SWATCHES = ['#8B5CF6', '#22D3EE', '#22C55E', '#F59E0B', '#EC4899', '#3B82F6'];
 
@@ -226,7 +227,14 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
 
   const p = data.profile;
   const displayAvatarColor = isOwnProfile && myProfile?.avatar_color ? myProfile.avatar_color : p.avatar_color;
-  const division = p.division ?? { id: 'silver', label: 'Silver', color: '#94A3B8' };
+  const rankTier = getRankTier(p.elo_rating);
+  const tierProgress = getTierProgressPercent(p.elo_rating);
+  const cosmetics = getEarnableCosmetics({
+    wins: p.wins,
+    elo: p.elo_rating,
+    puzzlesSolved: data.puzzle_stats.solved_count,
+    dailyStreak: Math.max(data.puzzle_stats.daily_streak, data.puzzle_stats.best_streak),
+  });
   const unlockedCount = data.achievements.filter((a) => a.unlocked).length;
 
   const handleTogglePrivacy = async (key: keyof PlayerPrivacyDTO) => {
@@ -325,19 +333,30 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-xl font-extrabold text-[var(--pc-text)]">{p.display_name}</h1>
                 <span
-                  className="rounded-full border px-2.5 py-0.5 text-[11px] font-extrabold"
-                  style={{
-                    borderColor: `${division.color}66`,
-                    backgroundColor: `${division.color}1A`,
-                    color: division.color,
-                  }}
+                  data-testid="profile-rank-tier-badge"
+                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-extrabold ${rankTier.bgClass} ${rankTier.borderClass} ${rankTier.textClass}`}
                 >
-                  {division.label} Division
+                  <span>{rankTier.emblem}</span>
+                  <span>{rankTier.label} Tier</span>
                 </span>
               </div>
               <p className="mt-0.5 text-xs text-[var(--pc-text-muted)]">
                 @{p.username} · Joined {new Date(data.member_since).toLocaleDateString()}
               </p>
+              <div className="mt-2 max-w-[240px]">
+                <div className="flex items-center justify-between text-[10px] font-semibold text-[var(--pc-text-muted)]">
+                  <span>{rankTier.label}</span>
+                  <span className="font-mono-num">
+                    {rankTier.nextElo ? `${p.elo_rating} / ${rankTier.nextElo} ELO` : 'Max Tier'}
+                  </span>
+                </div>
+                <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[var(--pc-elevated)]">
+                  <div
+                    className="h-full rounded-full transition-all"
+                    style={{ width: `${tierProgress}%`, backgroundColor: rankTier.color }}
+                  />
+                </div>
+              </div>
               {!isOwnProfile && token && (
                 <div className="mt-2 flex gap-2">
                   <button
@@ -507,6 +526,53 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                     )}
                   </div>
                   <p className="mt-1 text-[11px] leading-snug text-[var(--pc-text-muted)]">{a.description}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Earnable Cosmetics */}
+          <div
+            data-testid="earnable-cosmetics-grid"
+            className="rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-5"
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-[#22D3EE]" />
+                <h2 className="text-sm font-bold text-[var(--pc-text)]">Earnable Cosmetics</h2>
+              </div>
+              <span className="font-mono-num text-xs font-bold text-[#22D3EE]">
+                {cosmetics.filter((c) => c.unlocked).length} / {cosmetics.length} Earned
+              </span>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {cosmetics.map((c) => (
+                <div
+                  key={c.id}
+                  className={`rounded-xl border p-3 transition ${
+                    c.unlocked
+                      ? 'border-emerald-500/40 bg-emerald-500/10'
+                      : 'border-[var(--pc-border)] bg-[var(--pc-bg)]/45 opacity-75'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-[var(--pc-text)]">
+                      {c.icon} {c.title}
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[9px] font-extrabold uppercase ${
+                        c.unlocked
+                          ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-[var(--pc-elevated)] text-[var(--pc-text-muted)]'
+                      }`}
+                    >
+                      {c.unlocked ? 'Unlocked' : c.progressText}
+                    </span>
+                  </div>
+                  <div className="mt-1 text-[10px] font-bold uppercase tracking-wider text-[#A78BFA]">
+                    {c.category}
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-[var(--pc-text-muted)]">{c.requirement}</p>
                 </div>
               ))}
             </div>

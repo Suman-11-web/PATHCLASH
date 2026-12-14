@@ -13,7 +13,7 @@ function formatMoveNotation(action: MoveAction, boardSize: number): string {
   return `${String.fromCharCode(97 + action.wall.col)}${boardSize - 1 - action.wall.row}${action.wall.orientation.toLowerCase()}`;
 }
 
-export type MoveQuality = 'best' | 'good' | 'inaccuracy' | 'mistake' | 'blunder';
+export type MoveQuality = 'brilliant' | 'great' | 'good' | 'inaccuracy' | 'mistake' | 'blunder';
 
 export interface AlternativeMoveSuggestion {
   action: MoveAction;
@@ -48,12 +48,30 @@ export interface MatchAnalysisReport {
     wallsPlaced: [number, number];
     blunders: [number, number];
     mistakes: [number, number];
+    inaccuracies: [number, number];
     bestMoves: [number, number];
+    brilliantMoves: [number, number];
   };
 }
 
-function classifyMoveQuality(evalLoss: number): MoveQuality {
-  if (evalLoss <= 2.5) return 'best';
+function classifyMoveQuality(
+  evalLoss: number,
+  action: MoveAction,
+  distBefore: [number, number],
+  distAfter: [number, number],
+  playerId: number,
+  gapOverSecondBest: number
+): MoveQuality {
+  const oppId = playerId === 0 ? 1 : 0;
+  const myDelta = distAfter[playerId] - distBefore[playerId];
+  const oppDelta = distAfter[oppId] - distBefore[oppId];
+  if (
+    evalLoss <= 1.5 &&
+    ((action.type === 'wall' && oppDelta >= 2 && myDelta <= 0) || gapOverSecondBest >= 12)
+  ) {
+    return 'brilliant';
+  }
+  if (evalLoss <= 2.5) return 'great';
   if (evalLoss <= 8) return 'good';
   if (evalLoss <= 16) return 'inaccuracy';
   if (evalLoss <= 28) return 'mistake';
@@ -120,7 +138,7 @@ function buildExplanation(
     return `Tactical wall at ${notation} shifted the opponent's path by +${oppDelta} step${oppDelta === 1 ? '' : 's'}.`;
   }
 
-  if (quality === 'best' || quality === 'good') {
+  if (quality === 'brilliant' || quality === 'great' || quality === 'good') {
     if (myDelta < 0) {
       return `Clean tempo advance to ${notation}, reducing your shortest path to ${distAfter[playerId]} step${distAfter[playerId] === 1 ? '' : 's'}.`;
     }
@@ -150,7 +168,9 @@ export function analyzeMatchReplay(
   const wallsPlaced: [number, number] = [0, 0];
   const blunders: [number, number] = [0, 0];
   const mistakes: [number, number] = [0, 0];
+  const inaccuracies: [number, number] = [0, 0];
   const bestMoves: [number, number] = [0, 0];
+  const brilliantMoves: [number, number] = [0, 0];
   const accuracyAccum: [number[], number[]] = [[], []];
 
   let current = initialState;
@@ -180,7 +200,16 @@ export function analyzeMatchReplay(
 
     const bestScore = scoredCandidates.length > 0 ? Math.max(scoredCandidates[0].evalForMover, evalForMover) : evalForMover;
     const evalLoss = Math.max(0, Math.round((bestScore - evalForMover) * 10) / 10);
-    const quality = classifyMoveQuality(evalLoss);
+    const secondBest = scoredCandidates.find((c) => !sameAction(c.action, record.action));
+    const gapOverSecondBest = secondBest ? evalForMover - secondBest.evalForMover : 0;
+    const quality = classifyMoveQuality(
+      evalLoss,
+      record.action,
+      distBefore,
+      distAfter,
+      moverId,
+      gapOverSecondBest
+    );
 
     const alternatives: AlternativeMoveSuggestion[] = scoredCandidates
       .filter((c) => !sameAction(c.action, record.action))
@@ -207,7 +236,12 @@ export function analyzeMatchReplay(
     );
 
     if (record.action.type === 'wall') wallsPlaced[moverId]++;
-    if (quality === 'best') bestMoves[moverId]++;
+    if (quality === 'brilliant') {
+      brilliantMoves[moverId]++;
+      bestMoves[moverId]++;
+    }
+    if (quality === 'great') bestMoves[moverId]++;
+    if (quality === 'inaccuracy') inaccuracies[moverId]++;
     if (quality === 'mistake') mistakes[moverId]++;
     if (quality === 'blunder') blunders[moverId]++;
 
@@ -248,7 +282,9 @@ export function analyzeMatchReplay(
       wallsPlaced,
       blunders,
       mistakes,
+      inaccuracies,
       bestMoves,
+      brilliantMoves,
     },
   };
 }

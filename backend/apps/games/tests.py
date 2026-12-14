@@ -852,3 +852,73 @@ class DualAuthAndRankingPrivacyTest(TestCase):
         self.assertEqual(legacy_login.data["profile"]["display_name"], "Legacy Player")
 
 
+class MatchReactionsAndRivalryTest(TestCase):
+    """Tests for ambient emoji reactions stream, since_reaction_seq polling, and Head-to-Head rivalry counter."""
+
+    def _guest(self, name: str) -> tuple[APIClient, dict]:
+        client = APIClient()
+        res = client.post("/api/auth/guest/", {"display_name": name}, format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        client.credentials(HTTP_AUTHORIZATION=f"Token {res.data['token']}")
+        return client, res.data["profile"]
+
+    def test_match_reactions_stream_and_head_to_head_rivalry(self) -> None:
+        c1, _ = self._guest("EmojiAlpha")
+        c2, _ = self._guest("EmojiBeta")
+        c_spec, _ = self._guest("EmojiSpec")
+
+        # Create & start 2P Bullet 1+0 match
+        room_res = c1.post(
+            "/api/games/rooms/",
+            {"mode": "friend", "player_count": 2, "board_size": 9, "walls_per_player": 10, "time_control_sec": 60, "increment_sec": 0},
+            format="json",
+        )
+        code = room_res.data["room"]["code"]
+        c2.post(f"/api/games/rooms/{code}/join/", {}, format="json")
+        started = c2.post(f"/api/games/rooms/{code}/ready/", {"is_ready": True}, format="json")
+        match_id = started.data["match"]["id"]
+        v1 = started.data["match"]["state_version"]
+
+        # Spectator cannot send reactions
+        spec_react = c_spec.post(f"/api/games/matches/{match_id}/react/", {"emoji": "🔥"}, format="json")
+        self.assertEqual(spec_react.status_code, 403)
+
+        # Invalid emoji rejected
+        bad_react = c1.post(f"/api/games/matches/{match_id}/react/", {"emoji": "💩"}, format="json")
+        self.assertEqual(bad_react.status_code, 400)
+
+        # Player 1 sends valid emoji + tactical label
+        ok_react = c1.post(
+            f"/api/games/matches/{match_id}/react/",
+            {"emoji": "🔥", "label": "Close!"},
+            format="json",
+        )
+        self.assertEqual(ok_react.status_code, 200)
+        seq = ok_react.data["reaction"]["seq"]
+        self.assertEqual(ok_react.data["reaction"]["seat"], 0)
+
+        # Player 2 polls with unchanged since_version -> still receives new reaction
+        poll = c2.get(f"/api/games/matches/{match_id}/state/?since_version={v1}&since_reaction_seq=0")
+        self.assertEqual(poll.status_code, 200)
+        self.assertTrue(poll.data["unchanged"])
+        self.assertEqual(len(poll.data["reactions"]), 1)
+        self.assertEqual(poll.data["reactions"][0]["emoji"], "🔥")
+        self.assertEqual(poll.data["reactions"][0]["label"], "Close!")
+
+        # Polling with since_reaction_seq=seq returns empty list
+        poll2 = c2.get(f"/api/games/matches/{match_id}/state/?since_version={v1}&since_reaction_seq={seq}")
+        self.assertEqual(poll2.data["reactions"], [])
+
+        # Complete match (seat 1 resigns -> seat 0 wins) and trigger rematch -> verify Head-to-Head counter (1-0)
+        c2.post(f"/api/games/matches/{match_id}/resign/", {}, format="json")
+        c1.post(f"/api/games/matches/{match_id}/rematch/", {"action": "request"}, format="json")
+        rematch = c2.post(f"/api/games/matches/{match_id}/rematch/", {"action": "accept"}, format="json")
+        self.assertEqual(rematch.status_code, 200)
+        h2h = rematch.data["match"]["head_to_head"]
+        self.assertIsNotNone(h2h)
+        self.assertEqual(h2h["total"], 1)
+        # Seats swapped on rematch: seat 0 is EmojiBeta (0 wins), seat 1 is EmojiAlpha (1 win)
+        self.assertEqual(h2h["p1_wins"], 0)
+        self.assertEqual(h2h["p2_wins"], 1)
+
+

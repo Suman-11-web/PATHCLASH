@@ -38,6 +38,7 @@ interface SettingsState extends BoardVisualConfig {
   reducedMotion: boolean;
   autoRotateLocal: boolean;
   showShortestPath: boolean;
+  muteReactions: boolean;
   setUITheme: (mode: UIThemeMode) => void;
   toggleUITheme: () => void;
   setBoardTheme: (id: BoardThemeId) => void;
@@ -52,6 +53,7 @@ interface SettingsState extends BoardVisualConfig {
   setHighContrast: (enabled: boolean) => void;
   setAutoRotateLocal: (enabled: boolean) => void;
   setShowShortestPath: (enabled: boolean) => void;
+  setMuteReactions: (muted: boolean) => void;
   applyVisualConfig: (cfg: Partial<BoardVisualConfig> & { soundPack?: SoundPackId }) => void;
 }
 
@@ -71,6 +73,7 @@ export const useSettingsStore = create<SettingsState>()(
       highContrast: false,
       autoRotateLocal: false,
       showShortestPath: false,
+      muteReactions: false,
 
       setUITheme: (uiTheme) => set({ uiTheme }),
       toggleUITheme: () =>
@@ -95,6 +98,7 @@ export const useSettingsStore = create<SettingsState>()(
       setHighContrast: (highContrast) => set({ highContrast }),
       setAutoRotateLocal: (autoRotateLocal) => set({ autoRotateLocal }),
       setShowShortestPath: (showShortestPath) => set({ showShortestPath }),
+      setMuteReactions: (muteReactions) => set({ muteReactions }),
       applyVisualConfig: (cfg) => {
         if (cfg.soundPack) soundManager.setPack(cfg.soundPack);
         set((s) => ({

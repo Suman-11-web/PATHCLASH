@@ -32,6 +32,8 @@ from .room_service import (
     start_room_atomic,
 )
 from .services import (
+    ALLOWED_REACTION_EMOJIS,
+    ALLOWED_REACTION_LABELS,
     REMATCH_TIMEOUT_SEC,
     acquire_sqlite_write_lock,
     apply_authoritative_move,
@@ -40,10 +42,12 @@ from .services import (
     dict_to_engine_state,
     engine_state_to_dict,
     finalize_timeout_if_needed,
+    get_match_reactions,
     get_match_spectator_count,
     get_total_spectator_count,
     process_elo_and_stats,
     reconcile_rematch_expiry,
+    record_match_reaction,
     record_match_spectator,
     run_with_sqlite_retry,
     serialize_match_state,
@@ -625,6 +629,14 @@ class MatchStateView(APIView):
 
         checksum = compute_match_checksum(match)
 
+        since_reaction_seq = 0
+        raw_since_seq = request.query_params.get("since_reaction_seq")
+        if raw_since_seq is not None:
+            try:
+                since_reaction_seq = max(0, int(raw_since_seq))
+            except ValueError:
+                since_reaction_seq = 0
+
         if since_version is not None:
             try:
                 if int(since_version) == match.state_version:
@@ -635,6 +647,7 @@ class MatchStateView(APIView):
                             "state_checksum": checksum,
                             "spectator_count": get_match_spectator_count(str(match.id)),
                             "clocks_ms": clocks,
+                            "reactions": get_match_reactions(str(match.id), since_reaction_seq),
                         }
                     )
             except ValueError:
@@ -1037,3 +1050,30 @@ class MatchReplayPrivacyView(APIView):
         match.is_public_replay = is_public
         match.save(update_fields=["is_public_replay", "updated_at"])
         return Response({"id": str(match.id), "is_public_replay": match.is_public_replay})
+
+
+class MatchReactView(APIView):
+    """Lock-free in-match tactical quick-emote & ambient emoji reaction endpoint."""
+
+    permission_classes = [IsAuthenticated]
+    throttle_scope = "moves"
+
+    def post(self, request, match_id):
+        match = GameMatch.objects.filter(id=match_id).first()
+        if match is None:
+            return Response({"error": "Match not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        seat = match.seat_for_user(request.user.id)
+        if seat is None:
+            return Response({"error": "Spectators cannot send match reactions."}, status=status.HTTP_403_FORBIDDEN)
+
+        emoji = str(request.data.get("emoji", "")).strip()
+        label = str(request.data.get("label", "")).strip()
+        if emoji not in ALLOWED_REACTION_EMOJIS:
+            return Response({"error": "Unsupported reaction emoji."}, status=status.HTTP_400_BAD_REQUEST)
+        if label not in ALLOWED_REACTION_LABELS:
+            label = ""
+
+        profile = get_or_create_profile(request.user)
+        item = record_match_reaction(str(match.id), seat, profile.display_name, emoji, label)
+        return Response({"reaction": item, "reactions": get_match_reactions(str(match.id))})

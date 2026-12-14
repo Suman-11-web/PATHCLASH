@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Crown, Search, Trophy, WifiOff } from 'lucide-react';
 import { api, type LeaderboardEntryDTO } from '../services/api';
 import { usePwaStore } from '../stores/usePwaStore';
+import { getRankTier } from '../utils/ranks';
 
 interface LeaderboardPageProps {
   onSelectPlayer: (username: string) => void;
@@ -138,7 +139,7 @@ export const LeaderboardPage: React.FC<LeaderboardPageProps> = ({ onSelectPlayer
                 </tr>
               ) : (
                 players.map((pl) => {
-                  const div = pl.division ?? { id: 'silver', label: 'Silver', color: '#94A3B8' };
+                  const tier = getRankTier(pl.elo_rating);
                   return (
                     <tr
                       key={pl.username}
@@ -163,14 +164,10 @@ export const LeaderboardPage: React.FC<LeaderboardPageProps> = ({ onSelectPlayer
                       </td>
                       <td className="px-4 py-3">
                         <span
-                          className="rounded-full border px-2 py-0.5 text-[10px] font-extrabold"
-                          style={{
-                            borderColor: `${div.color}55`,
-                            backgroundColor: `${div.color}18`,
-                            color: div.color,
-                          }}
+                          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${tier.bgClass} ${tier.borderClass} ${tier.textClass}`}
                         >
-                          {div.label}
+                          <span>{tier.emblem}</span>
+                          <span>{tier.label}</span>
                         </span>
                       </td>
                       <td className="px-4 py-3 text-right font-mono-num font-extrabold text-[#A78BFA]">

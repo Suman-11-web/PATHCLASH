@@ -1,4 +1,4 @@
-type SoundKind = 'pawn' | 'wall' | 'invalid' | 'win' | 'defeat' | 'draw' | 'undo' | 'click';
+type SoundKind = 'pawn' | 'wall' | 'invalid' | 'win' | 'defeat' | 'draw' | 'undo' | 'click' | 'tick';
 export type SoundPackId = 'tactical' | 'wood' | 'synth' | 'minimal';
 
 class SoundManager {
@@ -94,6 +94,16 @@ class SoundManager {
         gain.gain.exponentialRampToValueAtTime(0.001, now + 0.035);
         osc.start(now);
         osc.stop(now + 0.04);
+        break;
+      }
+      case 'tick': {
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(880, now);
+        osc.frequency.exponentialRampToValueAtTime(660, now + 0.03);
+        gain.gain.setValueAtTime(0.06 * volMult, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
+        osc.start(now);
+        osc.stop(now + 0.05);
         break;
       }
       case 'win': {

@@ -174,6 +174,7 @@ export const App: React.FC = () => {
   const initPwa = usePwaStore((s) => s.initPwa);
   const applyUpdate = usePwaStore((s) => s.applyUpdate);
   const startMatch = useGameStore((s) => s.startMatch);
+  const startCustomState = useGameStore((s) => s.startCustomState);
   const gamePly = useGameStore((s) => s.game.ply);
   const hasOnlineMatch = useOnlineStore((s) => Boolean(s.match));
   const hasActiveOnlineMatch = useOnlineStore((s) => Boolean(s.match && s.match.status === 'playing'));
@@ -765,6 +766,10 @@ export const App: React.FC = () => {
                 autoAnalyze={replayAutoAnalyze}
                 onBack={() => setView('lobby')}
                 onOpenProfile={(uname) => openProfile(uname)}
+                onPlayFromPosition={(state) => {
+                  startCustomState(state, 'advanced');
+                  setView('match');
+                }}
               />
             )}
             {view === 'tutorial' && (

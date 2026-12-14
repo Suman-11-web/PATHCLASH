@@ -7,8 +7,8 @@ import {
   validateMove,
 } from '../game-engine';
 import type { GameState, MoveAction } from '../game-engine/types';
-import { evaluateState, generateCandidateMoves } from './evaluate';
-import type { AIDifficulty, AIResult } from './types';
+import { evaluateState, generateCandidateMoves, getPersonalityWeights } from './evaluate';
+import type { AIDifficulty, AIResult, BotPersonality } from './types';
 
 interface TTEntry {
   depth: number;
@@ -104,15 +104,17 @@ function alphaBeta(
   maximizingPlayerId: number,
   ctx: SearchContext,
   useTT: boolean,
-  maxWallsPerNode: number
+  maxWallsPerNode: number,
+  personality: BotPersonality = 'balanced'
 ): { score: number; bestMove?: MoveAction } {
+  const weights = getPersonalityWeights(personality);
   ctx.nodes++;
   if (ctx.isTimedOut()) {
-    return { score: evaluateState(state, maximizingPlayerId) };
+    return { score: evaluateState(state, maximizingPlayerId, weights) };
   }
 
   if (depth <= 0 || state.status === 'finished') {
-    return { score: evaluateState(state, maximizingPlayerId) };
+    return { score: evaluateState(state, maximizingPlayerId, weights) };
   }
 
   const origAlpha = alpha;
@@ -134,9 +136,9 @@ function alphaBeta(
     }
   }
 
-  const candidates = generateCandidateMoves(state, maxWallsPerNode);
+  const candidates = generateCandidateMoves(state, maxWallsPerNode, personality);
   if (candidates.length === 0) {
-    return { score: evaluateState(state, maximizingPlayerId) };
+    return { score: evaluateState(state, maximizingPlayerId, weights) };
   }
 
   if (useTT || ply > 0) {
@@ -158,7 +160,8 @@ function alphaBeta(
       maximizingPlayerId,
       ctx,
       useTT,
-      Math.max(4, maxWallsPerNode - 4)
+      Math.max(4, maxWallsPerNode - 4),
+      personality
     );
 
     if (ctx.aborted) break;
@@ -253,7 +256,8 @@ export function maxNSearch(
 export function paranoidSearch(
   state: GameState,
   maxDepth: number,
-  timeBudgetMs: number
+  timeBudgetMs: number,
+  personality: BotPersonality = 'balanced'
 ): { move?: MoveAction; score: number; depthReached: number; nodes: number } {
   const currentId = state.currentPlayerIndex;
   const ctx = new SearchContext();
@@ -263,7 +267,7 @@ export function paranoidSearch(
   let depthReached = 1;
 
   for (let d = 1; d <= maxDepth; d++) {
-    const res = alphaBeta(state, d, 0, -Infinity, Infinity, currentId, ctx, true, 8);
+    const res = alphaBeta(state, d, 0, -Infinity, Infinity, currentId, ctx, true, 8, personality);
     if (ctx.aborted) break;
     if (res.bestMove) {
       bestMove = res.bestMove;
@@ -307,7 +311,11 @@ function chooseBeginnerMove(state: GameState): MoveAction {
   return { type: 'pawn', to: sorted[0] };
 }
 
-function chooseCasualMove(state: GameState): { move: MoveAction; score: number } {
+function chooseCasualMove(
+  state: GameState,
+  personality: BotPersonality = 'balanced'
+): { move: MoveAction; score: number } {
+  const weights = getPersonalityWeights(personality);
   const currentId = state.currentPlayerIndex;
   const currentPlayer = state.players[currentId];
   const { horizontal, vertical } = buildWallLookup(state.walls, state.boardSize);
@@ -326,25 +334,33 @@ function chooseCasualMove(state: GameState): { move: MoveAction; score: number }
     if (d !== -1 && d < oppDist) oppDist = d;
   }
 
-  const candidates = generateCandidateMoves(state, 8);
+  const candidates = generateCandidateMoves(state, 8, personality);
   const bestPawn = candidates.find((m) => m.type === 'pawn')!;
   if (myDist <= 1) {
-    return { move: bestPawn, score: evaluateState(applyMove(state, bestPawn, 0), currentId) };
+    return { move: bestPawn, score: evaluateState(applyMove(state, bestPawn, 0), currentId, weights) };
   }
 
-  if (oppDist <= myDist && currentPlayer.wallsRemaining > 0) {
+  const shouldTryWall =
+    personality === 'architect'
+      ? oppDist <= myDist + 2
+      : personality === 'sprinter'
+        ? oppDist < myDist - 1
+        : oppDist <= myDist;
+
+  if (shouldTryWall && currentPlayer.wallsRemaining > 0) {
     const bestWall = candidates.find((m) => m.type === 'wall');
     if (bestWall) {
       const nextState = applyMove(state, bestWall, 0);
-      const score = evaluateState(nextState, currentId);
-      const pawnScore = evaluateState(applyMove(state, bestPawn, 0), currentId);
-      if (score > pawnScore + 5) {
+      const score = evaluateState(nextState, currentId, weights);
+      const pawnScore = evaluateState(applyMove(state, bestPawn, 0), currentId, weights);
+      const margin = personality === 'architect' ? 0 : personality === 'sprinter' ? 12 : 5;
+      if (score > pawnScore + margin) {
         return { move: bestWall, score };
       }
     }
   }
 
-  return { move: bestPawn, score: evaluateState(applyMove(state, bestPawn, 0), currentId) };
+  return { move: bestPawn, score: evaluateState(applyMove(state, bestPawn, 0), currentId, weights) };
 }
 
 /**
@@ -355,11 +371,13 @@ export function computeAIMove(
   state: GameState,
   difficulty: AIDifficulty,
   requestId = 'sync',
-  timeBudgetMs = 1100
+  timeBudgetMs = 1100,
+  personality: BotPersonality = 'balanced'
 ): AIResult {
   const start = performance.now();
   const currentId = state.currentPlayerIndex;
   const isFourPlayer = state.players.length === 4;
+  const weights = getPersonalityWeights(personality);
 
   let chosenMove: MoveAction | undefined;
   let depthReached = 1;
@@ -368,16 +386,16 @@ export function computeAIMove(
 
   if (difficulty === 'beginner') {
     chosenMove = chooseBeginnerMove(state);
-    evaluation = evaluateState(applyMove(state, chosenMove, 0), currentId);
+    evaluation = evaluateState(applyMove(state, chosenMove, 0), currentId, weights);
   } else if (difficulty === 'casual') {
-    const res = chooseCasualMove(state);
+    const res = chooseCasualMove(state, personality);
     chosenMove = res.move;
     evaluation = res.score;
   } else if (isFourPlayer) {
     // Benchmarked Paranoid Alpha-Beta with Zobrist TT for 4-player Arena
     const maxDepth = difficulty === 'intermediate' ? 2 : 3;
     const budget = difficulty === 'intermediate' ? Math.min(timeBudgetMs, 450) : Math.min(timeBudgetMs, 850);
-    const res = paranoidSearch(state, maxDepth, budget);
+    const res = paranoidSearch(state, maxDepth, budget, personality);
     chosenMove = res.move;
     evaluation = res.score;
     depthReached = res.depthReached;
@@ -385,7 +403,7 @@ export function computeAIMove(
   } else if (difficulty === 'intermediate') {
     const ctx = new SearchContext();
     ctx.deadline = start + Math.min(timeBudgetMs, 450);
-    const res = alphaBeta(state, 2, 0, -Infinity, Infinity, currentId, ctx, false, 10);
+    const res = alphaBeta(state, 2, 0, -Infinity, Infinity, currentId, ctx, false, 10, personality);
     chosenMove = res.bestMove;
     evaluation = res.score;
     depthReached = 2;
@@ -396,7 +414,7 @@ export function computeAIMove(
     ctx.deadline = start + Math.min(timeBudgetMs, 750);
     const maxDepth = 4;
     for (let depth = 1; depth <= maxDepth; depth++) {
-      const res = alphaBeta(state, depth, 0, -Infinity, Infinity, currentId, ctx, true, 12);
+      const res = alphaBeta(state, depth, 0, -Infinity, Infinity, currentId, ctx, true, 12, personality);
       if (ctx.aborted) break;
       if (res.bestMove) {
         chosenMove = res.bestMove;
@@ -414,7 +432,7 @@ export function computeAIMove(
     const maxDepth = 5;
 
     for (let depth = 1; depth <= maxDepth; depth++) {
-      const res = alphaBeta(state, depth, 0, -Infinity, Infinity, currentId, ctx, true, 16);
+      const res = alphaBeta(state, depth, 0, -Infinity, Infinity, currentId, ctx, true, 16, personality);
       if (ctx.aborted) break;
       if (res.bestMove) {
         chosenMove = res.bestMove;

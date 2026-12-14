@@ -1,10 +1,13 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
+  Copy,
   Flame,
   Lightbulb,
   Puzzle as PuzzleIcon,
   RotateCcw,
+  Share2,
   Sparkles,
   Trophy,
   WifiOff,
@@ -13,12 +16,22 @@ import { GameBoard } from '../components/GameBoard';
 import { applyMove, createInitialState, validateMove } from '../game-engine';
 import type { GameState, MoveAction, WallOrientation } from '../game-engine/types';
 import {
+  buildDailyClashShareText,
+  getDailyClashNumber,
+  getTodayUtcDateKey,
+  loadDailyClashRecord,
+  saveDailyClashRecord,
+  type DailyClashRecord,
+  type DailyMoveMark,
+} from '../puzzles/dailyClash';
+import {
   generateProceduralPuzzle,
   verifyProceduralAttempt,
   type ProceduralPuzzle,
   type ProceduralTheme,
 } from '../puzzles/proceduralGenerator';
 import { api, type PuzzleDTO, type PuzzleStatsDTO } from '../services/api';
+import { copyToClipboard } from '../services/debug';
 import {
   cachePuzzlesCatalog,
   loadCachedPuzzlesCatalog,
@@ -92,6 +105,11 @@ export const PuzzlesPage: React.FC = () => {
   const [solvedNow, setSolvedNow] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorNonce, setErrorNonce] = useState(0);
+  const [attemptMarks, setAttemptMarks] = useState<DailyMoveMark[]>([]);
+  const solveStartRef = useRef<number>(Date.now());
+  const [dailyRecord, setDailyRecord] = useState<DailyClashRecord | null>(() => loadDailyClashRecord());
+  const [copiedShare, setCopiedShare] = useState(false);
+  const clashNumber = getDailyClashNumber();
 
   const loadCatalog = async (diff = difficulty, cat = category) => {
     setLoading(true);
@@ -143,6 +161,9 @@ export const PuzzlesPage: React.FC = () => {
     setShowHint(false);
     setSolvedNow(false);
     setFeedback(null);
+    setAttemptMarks([]);
+    solveStartRef.current = Date.now();
+    setCopiedShare(false);
   };
 
   const launchProceduralDrill = (theme: ProceduralTheme) => {
@@ -177,8 +198,23 @@ export const PuzzlesPage: React.FC = () => {
         }
         const next = applyMove(boardState, action);
         setBoardState(next);
+        const nextMarks: DailyMoveMark[] = [...attemptMarks, showHint ? 'hint' : 'optimal'];
+        setAttemptMarks(nextMarks);
         if (next.status === 'finished' || stepIndex + 1 >= activePuzzle.total_steps) {
           setSolvedNow(true);
+          if (activePuzzle.is_daily) {
+            const rec: DailyClashRecord = {
+              dateKey: getTodayUtcDateKey(),
+              clashNumber,
+              solved: true,
+              marks: nextMarks,
+              totalSteps: activePuzzle.total_steps,
+              usedHint: showHint,
+              solveSeconds: Math.max(1, Math.round((Date.now() - solveStartRef.current) / 1000)),
+            };
+            saveDailyClashRecord(rec);
+            setDailyRecord(rec);
+          }
           await saveOfflinePuzzleSolved(activePuzzle.slug);
           setPuzzles((prev) =>
             prev.map((item) => (item.slug === activePuzzle.slug ? { ...item, solved: true } : item))
@@ -208,6 +244,7 @@ export const PuzzlesPage: React.FC = () => {
 
       if (!res.correct) {
         setErrorNonce((n) => n + 1);
+        setAttemptMarks((prev) => [...prev, 'miss']);
         setFeedback({
           type: 'error',
           text: res.message || 'Not the strongest continuation. Try again!',
@@ -215,12 +252,28 @@ export const PuzzlesPage: React.FC = () => {
         return;
       }
 
+      const nextMarks: DailyMoveMark[] = [...attemptMarks, showHint ? 'hint' : 'optimal'];
+      setAttemptMarks(nextMarks);
+
       if (res.state) {
         setBoardState({ ...res.state, moveHistory: [] });
       }
 
       if (res.solved) {
         setSolvedNow(true);
+        if (activePuzzle.is_daily) {
+          const rec: DailyClashRecord = {
+            dateKey: getTodayUtcDateKey(),
+            clashNumber,
+            solved: true,
+            marks: nextMarks,
+            totalSteps: activePuzzle.total_steps,
+            usedHint: showHint,
+            solveSeconds: Math.max(1, Math.round((Date.now() - solveStartRef.current) / 1000)),
+          };
+          saveDailyClashRecord(rec);
+          setDailyRecord(rec);
+        }
         setFeedback({
           type: 'success',
           text: res.explanation || activePuzzle.explanation,
@@ -310,8 +363,8 @@ export const PuzzlesPage: React.FC = () => {
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       {activePuzzle.is_daily && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-amber-300">
-                          <Sparkles className="h-3 w-3" /> Daily Challenge
+                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-amber-600 dark:text-amber-300">
+                          <Sparkles className="h-3 w-3" /> Daily Clash #{clashNumber}
                         </span>
                       )}
                       <span className="rounded-full bg-[#8B5CF6]/15 px-2.5 py-0.5 text-[10px] font-bold uppercase text-[#A78BFA]">
@@ -439,6 +492,63 @@ export const PuzzlesPage: React.FC = () => {
                   </div>
                 </div>
               )}
+
+              {/* Daily Clash Wordle-Style Spoiler-Free Share Card */}
+              {activePuzzle.is_daily && (solvedNow || dailyRecord?.solved) && (() => {
+                const marks = dailyRecord?.marks?.length ? dailyRecord.marks : attemptMarks;
+                const solveSec = dailyRecord?.solveSeconds ?? Math.max(1, Math.round((Date.now() - solveStartRef.current) / 1000));
+                const shareText = buildDailyClashShareText({
+                  clashNumber,
+                  streak: Math.max(1, stats.daily_streak),
+                  marks,
+                  totalSteps: activePuzzle.total_steps,
+                  solveSeconds: solveSec,
+                  usedHint: dailyRecord?.usedHint ?? showHint,
+                  title: activePuzzle.title,
+                });
+                return (
+                  <div
+                    data-testid="daily-clash-share-card"
+                    className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="flex items-center gap-1.5 text-xs font-extrabold text-amber-600 dark:text-amber-300">
+                          <Share2 className="h-3.5 w-3.5" /> Daily Clash #{clashNumber} — Spoiler-Free Share Card
+                        </div>
+                        <pre className="mt-2 whitespace-pre-wrap rounded-xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-2.5 font-mono text-[11px] leading-relaxed text-[var(--pc-text)]">
+                          {shareText}
+                        </pre>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          data-testid="daily-clash-copy-btn"
+                          onClick={async () => {
+                            const ok = await copyToClipboard(shareText);
+                            if (ok) {
+                              setCopiedShare(true);
+                              window.setTimeout(() => setCopiedShare(false), 2000);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#8B5CF6] px-3.5 py-2 text-xs font-bold text-white transition hover:bg-[#7C3AED]"
+                        >
+                          {copiedShare ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                          {copiedShare ? 'Copied!' : 'Copy Share Card'}
+                        </button>
+                        <a
+                          href={`https://wa.me/?text=${encodeURIComponent(shareText)}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-bold text-emerald-700 transition hover:bg-emerald-500/25 dark:text-emerald-300"
+                        >
+                          WhatsApp
+                        </a>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
             </>
           ) : (
             <div className="rounded-2xl border border-[var(--pc-border)] bg-[var(--pc-surface)] p-10 text-center text-sm text-[var(--pc-text-muted)]">

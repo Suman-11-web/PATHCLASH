@@ -1,5 +1,5 @@
 import { computeAIMove } from '../ai';
-import type { AIDifficulty, AIRequest, AIResult } from '../ai/types';
+import type { AIDifficulty, AIRequest, AIResult, BotPersonality } from '../ai/types';
 import type { GameState } from '../game-engine/types';
 
 type WorkerResponse =
@@ -11,6 +11,7 @@ interface PendingRequest {
   reject: (err: Error) => void;
   state: GameState;
   difficulty: AIDifficulty;
+  personality?: BotPersonality;
   timeBudgetMs: number;
 }
 
@@ -52,7 +53,7 @@ class AIClient {
             this.pending.delete(data.requestId);
             // Fallback to in-thread computation on worker error
             entry.resolve(
-              computeAIMove(entry.state, entry.difficulty, data.requestId, entry.timeBudgetMs)
+              computeAIMove(entry.state, entry.difficulty, data.requestId, entry.timeBudgetMs, entry.personality)
             );
           }
         }
@@ -66,7 +67,7 @@ class AIClient {
         this.worker = null;
         for (const [reqId, entry] of entries) {
           entry.resolve(
-            computeAIMove(entry.state, entry.difficulty, reqId, entry.timeBudgetMs)
+            computeAIMove(entry.state, entry.difficulty, reqId, entry.timeBudgetMs, entry.personality)
           );
         }
       };
@@ -74,21 +75,26 @@ class AIClient {
     return this.worker;
   }
 
-  requestMove(state: GameState, difficulty: AIDifficulty, timeBudgetMs = 1100): Promise<AIResult> {
+  requestMove(
+    state: GameState,
+    difficulty: AIDifficulty,
+    timeBudgetMs = 1100,
+    personality: BotPersonality = 'balanced'
+  ): Promise<AIResult> {
     const requestId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const worker = this.ensureWorker();
 
     if (!worker) {
       return new Promise<AIResult>((resolve) => {
         window.setTimeout(() => {
-          resolve(computeAIMove(state, difficulty, requestId, timeBudgetMs));
+          resolve(computeAIMove(state, difficulty, requestId, timeBudgetMs, personality));
         }, 16);
       });
     }
 
     return new Promise<AIResult>((resolve, reject) => {
-      this.pending.set(requestId, { resolve, reject, state, difficulty, timeBudgetMs });
-      const payload: AIRequest = { requestId, state, difficulty, timeBudgetMs };
+      this.pending.set(requestId, { resolve, reject, state, difficulty, personality, timeBudgetMs });
+      const payload: AIRequest = { requestId, state, difficulty, personality, timeBudgetMs };
       worker.postMessage(payload);
     });
   }

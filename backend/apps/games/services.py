@@ -8,6 +8,7 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Tuple, TypeVar
 
 from django.db import IntegrityError, OperationalError, connection, transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from apps.accounts.achievements import evaluate_match_achievements
@@ -602,6 +603,7 @@ def serialize_match_state(match: GameMatch, request_user=None) -> Dict[str, Any]
 
     rematch_info = _serialize_rematch_state(match, seat_by_uid, profile_objs, viewer_seat)
     tournament_ctx = _serialize_tournament_context(match, request_user)
+    head_to_head = compute_head_to_head(match)
 
     return {
         "id": str(match.id),
@@ -630,6 +632,8 @@ def serialize_match_state(match: GameMatch, request_user=None) -> Dict[str, Any]
         "rating_changes": rating_changes,
         "unlocked_achievements": unlocked_achievements,
         "tournament_context": tournament_ctx,
+        "head_to_head": head_to_head,
+        "reactions": get_match_reactions(str(match.id)),
         "created_at": match.created_at.isoformat(),
         "finished_at": match.finished_at.isoformat() if match.finished_at else None,
         "duration_sec": duration_sec,
@@ -934,3 +938,88 @@ def compute_match_checksum(match: GameMatch) -> str:
         separators=(",", ":"),
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
+
+
+# Lightweight lock-free in-memory reaction stream per match (60s TTL, max 20 items)
+ALLOWED_REACTION_EMOJIS = {
+    "🧱", "🤔", "🔥", "👏", "⚡", "🎯", "😮", "😂", "🧠", "👑", "💪", "🙌"
+}
+ALLOWED_REACTION_LABELS = {
+    "", "Nice wall!", "Thinking...", "Close!", "GG", "Fast!", "Nice move!"
+}
+_MATCH_REACTIONS: Dict[str, List[Dict[str, Any]]] = {}
+_MATCH_REACTION_SEQ: Dict[str, int] = {}
+_REACTION_TTL_SEC = 60.0
+
+
+def record_match_reaction(
+    match_id: str,
+    seat: int,
+    sender_name: str,
+    emoji: str,
+    label: str = "",
+) -> Dict[str, Any]:
+    mid = str(match_id)
+    now_mono = time.monotonic()
+    seq = _MATCH_REACTION_SEQ.get(mid, 0) + 1
+    _MATCH_REACTION_SEQ[mid] = seq
+    item = {
+        "seq": seq,
+        "seat": seat,
+        "sender_name": sender_name,
+        "emoji": emoji,
+        "label": label,
+        "ts": int(time.time() * 1000),
+        "_mono": now_mono,
+    }
+    bucket = _MATCH_REACTIONS.setdefault(mid, [])
+    bucket.append(item)
+    cutoff = now_mono - _REACTION_TTL_SEC
+    pruned = [r for r in bucket if r["_mono"] >= cutoff][-20:]
+    _MATCH_REACTIONS[mid] = pruned
+    return {k: v for k, v in item.items() if k != "_mono"}
+
+
+def get_match_reactions(match_id: str, since_seq: int = 0) -> List[Dict[str, Any]]:
+    mid = str(match_id)
+    bucket = _MATCH_REACTIONS.get(mid)
+    if not bucket:
+        return []
+    cutoff = time.monotonic() - _REACTION_TTL_SEC
+    pruned = [r for r in bucket if r["_mono"] >= cutoff]
+    if pruned:
+        _MATCH_REACTIONS[mid] = pruned
+    else:
+        _MATCH_REACTIONS.pop(mid, None)
+    return [
+        {k: v for k, v in r.items() if k != "_mono"}
+        for r in pruned
+        if r["seq"] > since_seq
+    ]
+
+
+def compute_head_to_head(match: GameMatch) -> Optional[Dict[str, int]]:
+    """Computes 2-player head-to-head rivalry stats between seat 0 (player1) and seat 1 (player2)."""
+    if match.player_count != 2 or not match.player1_id or not match.player2_id:
+        return None
+    p1_id = match.player1_id
+    p2_id = match.player2_id
+    finished_winners = list(
+        GameMatch.objects.filter(
+            player_count=2,
+            status="finished",
+        )
+        .filter(
+            Q(player1_id=p1_id, player2_id=p2_id) | Q(player1_id=p2_id, player2_id=p1_id)
+        )
+        .values_list("winner_id", flat=True)
+    )
+    p1_wins = sum(1 for wid in finished_winners if wid == p1_id)
+    p2_wins = sum(1 for wid in finished_winners if wid == p2_id)
+    draws = sum(1 for wid in finished_winners if wid is None)
+    return {
+        "p1_wins": p1_wins,
+        "p2_wins": p2_wins,
+        "draws": draws,
+        "total": len(finished_winners),
+    }

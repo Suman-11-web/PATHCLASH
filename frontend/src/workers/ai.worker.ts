@@ -31,9 +31,9 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
     return;
   }
 
-  const { requestId, state, difficulty, timeBudgetMs } = payload as AIRequest;
+  const { requestId, state, difficulty, timeBudgetMs, personality } = payload as AIRequest;
   try {
-    const result = computeAIMove(state, difficulty, requestId, timeBudgetMs);
+    const result = computeAIMove(state, difficulty, requestId, timeBudgetMs, personality);
     self.postMessage({ ok: true, result });
   } catch (error) {
     self.postMessage({

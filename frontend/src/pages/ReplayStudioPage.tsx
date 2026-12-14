@@ -15,6 +15,7 @@ import {
   RotateCw,
   Route,
   Sparkles,
+  Swords,
   Trophy,
   Unlock,
 } from 'lucide-react';
@@ -32,14 +33,16 @@ interface ReplayStudioPageProps {
   autoAnalyze?: boolean;
   onBack: () => void;
   onOpenProfile?: (username: string) => void;
+  onPlayFromPosition?: (state: GameState) => void;
 }
 
-const QUALITY_STYLES: Record<MoveQuality, { label: string; bg: string; text: string }> = {
-  best: { label: 'Best Move', bg: 'bg-emerald-500/15 border-emerald-500/40', text: 'text-emerald-300' },
-  good: { label: 'Good', bg: 'bg-cyan-500/15 border-cyan-500/40', text: 'text-cyan-300' },
-  inaccuracy: { label: 'Inaccuracy', bg: 'bg-amber-500/15 border-amber-500/40', text: 'text-amber-300' },
-  mistake: { label: 'Mistake', bg: 'bg-orange-500/15 border-orange-500/40', text: 'text-orange-300' },
-  blunder: { label: 'Blunder', bg: 'bg-rose-500/15 border-rose-500/40', text: 'text-rose-300' },
+const QUALITY_STYLES: Record<MoveQuality, { label: string; symbol: string; bg: string; text: string }> = {
+  brilliant: { label: 'Brilliant !!', symbol: '!!', bg: 'bg-cyan-500/15 border-cyan-400/50', text: 'text-cyan-300' },
+  great: { label: 'Great !', symbol: '!', bg: 'bg-emerald-500/15 border-emerald-500/40', text: 'text-emerald-300' },
+  good: { label: 'Good', symbol: '✓', bg: 'bg-sky-500/15 border-sky-500/40', text: 'text-sky-300' },
+  inaccuracy: { label: 'Inaccuracy ?!', symbol: '?!', bg: 'bg-amber-500/15 border-amber-500/40', text: 'text-amber-300' },
+  mistake: { label: 'Mistake ?', symbol: '?', bg: 'bg-orange-500/15 border-orange-500/40', text: 'text-orange-300' },
+  blunder: { label: 'Blunder ??', symbol: '??', bg: 'bg-rose-500/15 border-rose-500/40', text: 'text-rose-300' },
 };
 
 const SPEEDS = [
@@ -54,6 +57,7 @@ export const ReplayStudioPage: React.FC<ReplayStudioPageProps> = ({
   autoAnalyze = true,
   onBack,
   onOpenProfile,
+  onPlayFromPosition,
 }) => {
   const token = useAuthStore((s) => s.token);
   const [replay, setReplay] = useState<ReplayBundleDTO | null>(localReplay);
@@ -641,6 +645,34 @@ export const ReplayStudioPage: React.FC<ReplayStudioPageProps> = ({
                 <h2 className="text-sm font-bold text-[var(--pc-text)]">AI Tactical Breakdown</h2>
               </div>
 
+              {/* Move Classification Summary */}
+              <div className="mb-3 grid grid-cols-4 gap-1.5 rounded-xl border border-[var(--pc-border)] bg-[var(--pc-bg)]/60 p-2 text-center">
+                <div>
+                  <div className="text-[10px] font-bold text-cyan-400">!!</div>
+                  <div className="font-mono-num text-[11px] font-extrabold text-[var(--pc-text)]">
+                    {analysis.summary.brilliantMoves[0]} / {analysis.summary.brilliantMoves[1]}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold text-emerald-400">!</div>
+                  <div className="font-mono-num text-[11px] font-extrabold text-[var(--pc-text)]">
+                    {analysis.summary.bestMoves[0]} / {analysis.summary.bestMoves[1]}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold text-amber-400">?!</div>
+                  <div className="font-mono-num text-[11px] font-extrabold text-[var(--pc-text)]">
+                    {analysis.summary.inaccuracies[0]} / {analysis.summary.inaccuracies[1]}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold text-rose-400">??</div>
+                  <div className="font-mono-num text-[11px] font-extrabold text-[var(--pc-text)]">
+                    {analysis.summary.blunders[0]} / {analysis.summary.blunders[1]}
+                  </div>
+                </div>
+              </div>
+
               {currentPlyAnalysis ? (
                 <div className="space-y-3">
                   <div className="flex items-center justify-between">
@@ -692,6 +724,33 @@ export const ReplayStudioPage: React.FC<ReplayStudioPageProps> = ({
                 <p className="text-xs text-[var(--pc-text-muted)]">
                   Starting position. Step forward or press Autoplay to inspect shortest paths, wall efficiency, and tactical turning points.
                 </p>
+              )}
+
+              {onPlayFromPosition && (
+                <button
+                  type="button"
+                  data-testid="retry-position-btn"
+                  onClick={() => {
+                    const isErrorPly =
+                      currentPlyAnalysis &&
+                      (currentPlyAnalysis.quality === 'blunder' ||
+                        currentPlyAnalysis.quality === 'mistake' ||
+                        currentPlyAnalysis.quality === 'inaccuracy');
+                    const targetState = isErrorPly
+                      ? stateList[Math.max(0, plyIndex - 1)]
+                      : currentBoardState;
+                    if (targetState) onPlayFromPosition(targetState);
+                  }}
+                  className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#8B5CF6] px-3.5 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-[#7C3AED]"
+                >
+                  <Swords className="h-3.5 w-3.5" />
+                  {currentPlyAnalysis &&
+                  (currentPlyAnalysis.quality === 'blunder' ||
+                    currentPlyAnalysis.quality === 'mistake' ||
+                    currentPlyAnalysis.quality === 'inaccuracy')
+                    ? 'Retry This Move vs PathBot'
+                    : 'Play From Here vs PathBot'}
+                </button>
               )}
 
               {analysis.turningPoints.length > 0 && (

@@ -1,6 +1,7 @@
 import React from 'react';
 import { Bot, Clock, User } from 'lucide-react';
 import type { PlayerState, WallOrientation } from '../game-engine/types';
+import { getRankTier } from '../utils/ranks';
 
 interface PlayerCardProps {
   player: PlayerState;
@@ -11,6 +12,7 @@ interface PlayerCardProps {
   clockMs: number;
   hasClock: boolean;
   shortestDistance?: number;
+  eloRating?: number;
   color: string;
   compact?: boolean;
   /** Retained as optional no-op prop for backward compatibility; wall controls live below the board */
@@ -34,11 +36,14 @@ export const PlayerCard: React.FC<PlayerCardProps> = React.memo(({
   clockMs,
   hasClock,
   shortestDistance,
+  eloRating,
   color,
   compact = false,
 }) => {
   const lowTime = hasClock && clockMs > 0 && clockMs <= 30000;
+  const criticalTime = hasClock && isActive && clockMs > 0 && clockMs <= 15000;
   const isEliminated = Boolean(player.eliminated);
+  const rankTier = typeof eloRating === 'number' ? getRankTier(eloRating) : null;
 
   return (
     <div
@@ -87,6 +92,15 @@ export const PlayerCard: React.FC<PlayerCardProps> = React.memo(({
               >
                 {player.name}
               </span>
+              {rankTier && !compact && (
+                <span
+                  className={`inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider ${rankTier.bgClass} ${rankTier.textClass} ${rankTier.borderClass}`}
+                  title={`${rankTier.label} (${eloRating} Elo)`}
+                >
+                  <span>{rankTier.emblem}</span>
+                  <span>{rankTier.label}</span>
+                </span>
+              )}
               {isEliminated && (
                 <span className="rounded-full bg-rose-500/20 px-1.5 py-0.5 text-[9px] font-bold uppercase text-rose-300">
                   Out
@@ -123,14 +137,17 @@ export const PlayerCard: React.FC<PlayerCardProps> = React.memo(({
 
         {hasClock && (
           <div
+            data-testid={`player-clock-${player.id}`}
             className={`font-mono-num flex shrink-0 items-center gap-1 rounded-lg border font-extrabold tracking-tight ${
               compact ? 'px-1.5 py-0.5 text-xs' : 'px-2 py-1 text-sm'
             } ${
-              lowTime
-                ? 'border-red-500/40 bg-red-500/20 text-red-300'
-                : isActive
-                  ? 'border-white/15 bg-[var(--pc-bg)]/80 text-[var(--pc-text)]'
-                  : 'border-transparent bg-[var(--pc-bg)]/50 text-[var(--pc-text-muted)]'
+              criticalTime
+                ? 'animate-pulse border-red-500/70 bg-red-500/25 text-red-400 shadow-[0_0_12px_rgba(239,68,68,0.35)]'
+                : lowTime
+                  ? 'border-red-500/40 bg-red-500/20 text-red-400'
+                  : isActive
+                    ? 'border-[var(--pc-border-strong)] bg-[var(--pc-bg)]/80 text-[var(--pc-text)]'
+                    : 'border-transparent bg-[var(--pc-bg)]/50 text-[var(--pc-text-muted)]'
             }`}
           >
             <Clock className="h-3 w-3 opacity-75" />

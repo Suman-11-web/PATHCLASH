@@ -9,7 +9,7 @@ import {
   validateMove,
 } from '../game-engine';
 import type { BoardSize, GameState, MoveAction, WallOrientation } from '../game-engine/types';
-import type { AIDifficulty } from '../ai/types';
+import { BOT_PERSONALITIES, type AIDifficulty, type BotPersonality } from '../ai/types';
 import { aiClient } from '../services/aiClient';
 import { soundManager } from '../services/sound';
 import {
@@ -30,6 +30,7 @@ export interface TimeControl {
 
 export const TIME_CONTROLS: readonly TimeControl[] = [
   { id: 'untimed', label: 'No Clock', initialSeconds: 0, incrementSeconds: 0 },
+  { id: '1+0', label: '1 + 0 Bullet', initialSeconds: 60, incrementSeconds: 0 },
   { id: '3+2', label: '3 + 2 Blitz', initialSeconds: 180, incrementSeconds: 2 },
   { id: '5+3', label: '5 + 3 Rapid', initialSeconds: 300, incrementSeconds: 3 },
   { id: '10+5', label: '10 + 5 Classical', initialSeconds: 600, incrementSeconds: 5 },
@@ -41,6 +42,7 @@ export interface MatchSetup {
   boardSize: BoardSize;
   wallsPerPlayer: number;
   aiDifficulty: AIDifficulty;
+  aiPersonality?: BotPersonality;
   aiSlots: boolean[];
   timeControl: TimeControl;
   player1Name: string;
@@ -87,6 +89,7 @@ const DEFAULT_SETUP: MatchSetup = {
   boardSize: 9,
   wallsPerPlayer: 10,
   aiDifficulty: 'casual',
+  aiPersonality: 'balanced',
   aiSlots: [false, true],
   timeControl: TIME_CONTROLS[0],
   player1Name: 'You',
@@ -164,7 +167,7 @@ export const useGameStore = create<GameStoreState>((set, get) => {
     const startT = performance.now();
 
     aiClient
-      .requestMove(game, effectiveDiff, effectiveDiff === 'expert' ? 1100 : 700)
+      .requestMove(game, effectiveDiff, effectiveDiff === 'expert' ? 1100 : 700, setup.aiPersonality ?? 'balanced')
       .then((res) => {
         const elapsed = performance.now() - startT;
         const wait = Math.max(0, minDelay - elapsed);
@@ -312,9 +315,13 @@ export const useGameStore = create<GameStoreState>((set, get) => {
       } else {
         merged.playerCount = partial?.playerCount ?? 2;
         if (merged.mode === 'computer' && !partial?.player2Name) {
-          const label = merged.aiDifficulty.charAt(0).toUpperCase() + merged.aiDifficulty.slice(1);
+          const diffLabel = merged.aiDifficulty.charAt(0).toUpperCase() + merged.aiDifficulty.slice(1);
+          const persMeta = BOT_PERSONALITIES.find((p) => p.id === (merged.aiPersonality ?? 'balanced'));
           merged.player1Name = 'You';
-          merged.player2Name = `PathBot · ${label}`;
+          merged.player2Name =
+            merged.aiPersonality && merged.aiPersonality !== 'balanced' && persMeta
+              ? `PathBot · ${persMeta.shortLabel}`
+              : `PathBot · ${diffLabel}`;
           merged.aiSlots = [false, true];
         } else if (merged.mode === 'local' && !partial?.player2Name) {
           merged.player1Name = partial?.player1Name ?? 'Player 1';

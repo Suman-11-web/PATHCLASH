@@ -54,10 +54,57 @@ export const AI_DIFFICULTIES: readonly AIDifficultyMeta[] = [
   },
 ] as const;
 
+export type BotPersonality = 'balanced' | 'sprinter' | 'architect' | 'tactician';
+
+export interface BotPersonalityMeta {
+  id: BotPersonality;
+  icon: string;
+  label: string;
+  shortLabel: string;
+  tagline: string;
+  description: string;
+}
+
+export const BOT_PERSONALITIES: readonly BotPersonalityMeta[] = [
+  {
+    id: 'balanced',
+    icon: '⚖️',
+    label: 'Classic Balanced',
+    shortLabel: 'Balanced',
+    tagline: 'All-round PathBot',
+    description: 'Adapts cleanly between racing and tactical walls.',
+  },
+  {
+    id: 'sprinter',
+    icon: '⚡',
+    label: 'The Sprinter',
+    shortLabel: 'Sprinter',
+    tagline: 'Pure speed, minimal walls',
+    description: 'Races straight for the goal edge and saves walls for emergencies.',
+  },
+  {
+    id: 'architect',
+    icon: '🧱',
+    label: 'The Architect',
+    shortLabel: 'Architect',
+    tagline: 'Heavy maze-trapper',
+    description: 'Builds interlocking corridors early to reroute and trap opponents.',
+  },
+  {
+    id: 'tactician',
+    icon: '🧠',
+    label: 'The Tactician',
+    shortLabel: 'Tactician',
+    tagline: 'Endgame & jump specialist',
+    description: 'Maximizes mobility, pawn jumps, and lethal endgame tempo traps.',
+  },
+] as const;
+
 export interface AIRequest {
   requestId: string;
   state: GameState;
   difficulty: AIDifficulty;
+  personality?: BotPersonality;
   timeBudgetMs?: number;
 }
 

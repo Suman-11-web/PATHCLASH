@@ -7,6 +7,7 @@ import {
   validateWallPlacement,
 } from '../game-engine';
 import type { GameState, MoveAction, WallOrientation } from '../game-engine/types';
+import type { BotPersonality } from './types';
 
 export interface EvaluationWeights {
   pathDiffMidgame: number;
@@ -39,6 +40,44 @@ export const DEFAULT_EVALUATION_WEIGHTS: EvaluationWeights = {
   centerBonus: 0.4,
   multiplayerSecondaryThreat: 3.0,
 };
+
+export const PERSONALITY_WEIGHTS: Record<BotPersonality, EvaluationWeights> = {
+  balanced: DEFAULT_EVALUATION_WEIGHTS,
+  sprinter: {
+    ...DEFAULT_EVALUATION_WEIGHTS,
+    pathDiffMidgame: 26.0,
+    pathDiffEndgame: 33.0,
+    wallValueMidgame: 11.5,
+    wallValueEndgame: 6.0,
+    tempoBonus: 4.8,
+    centerBonus: 0.9,
+  },
+  architect: {
+    ...DEFAULT_EVALUATION_WEIGHTS,
+    pathDiffMidgame: 17.0,
+    pathDiffEndgame: 23.0,
+    wallValueMidgame: 2.6,
+    wallValueEndgame: 1.8,
+    chokePenalty: 5.8,
+    urgentOppTwoSteps: 28,
+  },
+  tactician: {
+    ...DEFAULT_EVALUATION_WEIGHTS,
+    pathDiffMidgame: 20.5,
+    pathDiffEndgame: 30.0,
+    urgentOppOneStep: 160,
+    urgentOppTwoSteps: 34,
+    immediateWinOneStep: 160,
+    mobilityBonus: 1.8,
+    jumpBonus: 4.2,
+    chokePenalty: 4.4,
+    tempoBonus: 4.0,
+  },
+};
+
+export function getPersonalityWeights(personality: BotPersonality = 'balanced'): EvaluationWeights {
+  return PERSONALITY_WEIGHTS[personality] ?? DEFAULT_EVALUATION_WEIGHTS;
+}
 
 /**
  * Fast deterministic Zobrist key for transposition table caching.
@@ -156,7 +195,11 @@ export function evaluateState(
  * Targets the closest active (non-eliminated) opponent in both 2P and 4P modes,
  * and filters out ineffective walls that do not meaningfully improve the path race.
  */
-export function generateCandidateMoves(state: GameState, maxWalls = 16): MoveAction[] {
+export function generateCandidateMoves(
+  state: GameState,
+  maxWalls = 16,
+  personality: BotPersonality = 'balanced'
+): MoveAction[] {
   const moves: MoveAction[] = [];
   const currentId = state.currentPlayerIndex;
   const currentPlayer = state.players[currentId];
@@ -181,7 +224,14 @@ export function generateCandidateMoves(state: GameState, maxWalls = 16): MoveAct
     return [moves[0]];
   }
 
-  if (currentPlayer.wallsRemaining <= 0 || maxWalls <= 0) {
+  const effectiveMaxWalls =
+    personality === 'sprinter'
+      ? Math.min(maxWalls, 4)
+      : personality === 'architect'
+        ? Math.min(maxWalls + 4, 20)
+        : maxWalls;
+
+  if (currentPlayer.wallsRemaining <= 0 || effectiveMaxWalls <= 0) {
     return moves;
   }
 
@@ -274,8 +324,9 @@ export function generateCandidateMoves(state: GameState, maxWalls = 16): MoveAct
       const oppDelta = newOppDist - baseOppDist;
       const myDelta = newMyDist - baseMyDist;
       const gain = oppDelta * 2.5 - myDelta * 2.6;
+      const minGain = personality === 'sprinter' ? 3.2 : personality === 'architect' ? 0.8 : 1.5;
 
-      if (oppDelta >= 1 && gain >= 1.5) {
+      if (oppDelta >= 1 && gain >= minGain) {
         scoredWalls.push({ row: wr, col: wc, orientation, gain });
       }
     }
@@ -283,7 +334,7 @@ export function generateCandidateMoves(state: GameState, maxWalls = 16): MoveAct
 
   scoredWalls.sort((a, b) => b.gain - a.gain);
 
-  for (let i = 0; i < Math.min(maxWalls, scoredWalls.length); i++) {
+  for (let i = 0; i < Math.min(effectiveMaxWalls, scoredWalls.length); i++) {
     const sw = scoredWalls[i];
     moves.push({
       type: 'wall',
