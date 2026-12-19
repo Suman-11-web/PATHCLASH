@@ -6,6 +6,7 @@ import {
   BarChart3,
   Check,
   Clock,
+  Download,
   Film,
   Handshake,
   Home,
@@ -18,6 +19,7 @@ import {
   Trophy,
   X,
 } from 'lucide-react';
+import type { GameState } from '../game-engine/types';
 import type {
   RatingChangeDTO,
   RematchStateDTO,
@@ -27,6 +29,7 @@ import type {
 import { copyToClipboard } from '../services/debug';
 import { soundManager } from '../services/sound';
 import { useSettingsStore } from '../stores/useSettingsStore';
+import { exportMatchPosterPng } from '../utils/matchExport';
 
 export interface MatchResultParticipant {
   seat: number;
@@ -76,6 +79,9 @@ export interface MatchResultModalProps {
   /** Public replay shareability */
   replayMatchId?: string | null;
   isPublicReplay?: boolean;
+  /** Optional final board state for 1-tap PNG Match Poster export */
+  finalGameState?: GameState;
+  openingName?: string | null;
 
   // Dynamic action callbacks — button is rendered ONLY when its callback is provided
   onRequestRematch?: () => void;
@@ -206,6 +212,8 @@ export const MatchResultModal: React.FC<MatchResultModalProps> = ({
   rematch,
   replayMatchId,
   isPublicReplay = false,
+  finalGameState,
+  openingName,
   onRequestRematch,
   onAcceptRematch,
   onDeclineRematch,
@@ -220,6 +228,7 @@ export const MatchResultModal: React.FC<MatchResultModalProps> = ({
   const reducedMotion = useSettingsStore((s) => s.reducedMotion);
   const animationIntensity = useSettingsStore((s) => s.animationIntensity);
   const soundEnabled = useSettingsStore((s) => s.soundEnabled);
+  const equippedVictoryAura = useSettingsStore((s) => s.equippedVictoryAura);
   const noMotion = reducedMotion || animationIntensity === 'off';
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -449,14 +458,18 @@ export const MatchResultModal: React.FC<MatchResultModalProps> = ({
               <div
                 className={`relative overflow-hidden rounded-2xl border bg-gradient-to-b px-4 py-5 text-center ${headerAccentClass}`}
               >
-                {/* Victory golden radial glow & lightweight confetti */}
+                {/* Victory radial glow (enhanced when equippable aura is active) */}
                 {isVictoryVisual && (
                   <div
                     aria-hidden="true"
                     className="pointer-events-none absolute inset-0"
                     style={{
                       background:
-                        'radial-gradient(circle at 50% 28%, rgba(245,158,11,0.24) 0%, rgba(245,158,11,0.04) 48%, transparent 72%)',
+                        equippedVictoryAura === 'aura-diamond'
+                          ? 'radial-gradient(circle at 50% 26%, rgba(56,189,248,0.34) 0%, rgba(139,92,246,0.16) 44%, transparent 74%)'
+                          : equippedVictoryAura === 'aura-daily'
+                            ? 'radial-gradient(circle at 50% 26%, rgba(245,158,11,0.34) 0%, rgba(236,72,153,0.12) 45%, transparent 74%)'
+                            : 'radial-gradient(circle at 50% 28%, rgba(245,158,11,0.24) 0%, rgba(245,158,11,0.04) 48%, transparent 72%)',
                     }}
                   />
                 )}
@@ -898,6 +911,31 @@ export const MatchResultModal: React.FC<MatchResultModalProps> = ({
                       </>
                     )}
                   </button>
+                  {finalGameState && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        exportMatchPosterPng({
+                          state: finalGameState,
+                          modeLabel,
+                          headline,
+                          reasonText,
+                          players: participants.map((p) => ({
+                            name: p.name,
+                            avatarColor: p.avatarColor,
+                            isWinner: winnerSeat === p.seat,
+                          })),
+                          totalPlies,
+                          openingName: openingName ?? undefined,
+                          eloDelta: viewerRatingChange?.delta ?? null,
+                        })
+                      }
+                      data-testid="download-poster-btn"
+                      className="inline-flex flex-1 min-w-[120px] min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/12 px-3 py-2 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/22"
+                    >
+                      <Download className="h-3.5 w-3.5 shrink-0" /> Match Poster
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={onBackToLobby}

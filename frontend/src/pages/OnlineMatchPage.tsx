@@ -22,8 +22,9 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { getAllShortestDistances } from '../game-engine';
+import { getAllShortestDistances, validateMove } from '../game-engine';
 import type { WallAnchor } from '../game-engine/boardGeometry';
+import { detectOpening } from '../game-engine/openings';
 import type { MoveAction, WallOrientation } from '../game-engine/types';
 import { AmbientEmojiFlow, type AmbientReactionEvent } from '../components/AmbientEmojiFlow';
 import { FloatingWallGhost } from '../components/FloatingWallGhost';
@@ -114,6 +115,7 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
   const autoOpenedMatchesRef = useRef<Set<string>>(new Set());
   const [resultModalOpen, setResultModalOpen] = useState(false);
   const [modalPlayCelebration, setModalPlayCelebration] = useState(false);
+  const [premove, setPremove] = useState<MoveAction | null>(null);
 
   const isTerminalNow = !match || match.status !== 'playing';
   const isMyTurnNow =
@@ -274,6 +276,27 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
     () => (match ? getAllShortestDistances(match.state) : []),
     [match?.state]
   );
+
+  const detectedOpening = useMemo(
+    () => (match ? detectOpening(match.state) : null),
+    [match?.state]
+  );
+
+  // Clear premove on match change or terminal state
+  useEffect(() => {
+    setPremove(null);
+  }, [match?.id, isTerminalNow]);
+
+  // Auto-fire queued Bullet/Blitz premove the instant viewer's turn begins
+  useEffect(() => {
+    if (!match || !isMyTurnNow || submitting || !premove) return;
+    const queued = premove;
+    setPremove(null);
+    const check = validateMove(match.state, queued);
+    if (check.valid) {
+      void submitOnlineMove(queued);
+    }
+  }, [match, isMyTurnNow, submitting, premove, submitOnlineMove]);
 
   const ambientEvents = useMemo<AmbientReactionEvent[]>(() => {
     if (!match) return [];
@@ -759,6 +782,36 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
           </div>
         )}
 
+        {/* Live Opening & Premove Status Pill */}
+        {(detectedOpening || premove) && (
+          <div className="flex w-full max-w-[min(680px,100%)] flex-wrap items-center justify-between gap-2 px-1 text-[11px]">
+            {detectedOpening ? (
+              <span
+                data-testid="opening-badge"
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#8B5CF6]/35 bg-[#8B5CF6]/10 px-2.5 py-0.5 font-semibold text-[var(--pc-text)]"
+              >
+                <span>{detectedOpening.badge}</span>
+                <span>{detectedOpening.name}</span>
+              </span>
+            ) : <span />}
+            {premove && (
+              <span
+                data-testid="premove-pill"
+                className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/45 bg-amber-500/15 px-2.5 py-0.5 font-semibold text-amber-300"
+              >
+                ⚡ Premove queued
+                <button
+                  type="button"
+                  onClick={() => setPremove(null)}
+                  className="ml-1 underline hover:text-white"
+                >
+                  Cancel
+                </button>
+              </span>
+            )}
+          </div>
+        )}
+
         {/* Centerpiece GameBoard */}
         <GameBoard
           game={match.state}
@@ -773,6 +826,10 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
           errorNonce={errorNonce}
           externalWallDrag={externalWallDrag}
           onExternalWallDrop={handleExternalWallDrop}
+          allowPremove={!match.is_spectator && !isMyTurn && !isTerminal && match.time_control_sec > 0 && match.time_control_sec <= 300}
+          premove={premove}
+          onSelectPremove={setPremove}
+          premoveSeat={match.viewer_seat}
           className={
             focusMode
               ? 'max-w-[min(800px,calc(100dvh-48px))]'
@@ -1114,6 +1171,8 @@ export const OnlineMatchPage: React.FC<OnlineMatchPageProps> = ({
           rematch={match.rematch ?? null}
           replayMatchId={match.id}
           isPublicReplay={Boolean(match.is_public_replay)}
+          finalGameState={match.state}
+          openingName={detectedOpening?.name ?? null}
           onRequestRematch={() => void requestRematch('request')}
           onAcceptRematch={() => void acceptRematch()}
           onDeclineRematch={() => void declineRematch()}

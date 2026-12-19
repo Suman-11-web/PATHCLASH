@@ -36,6 +36,7 @@ import {
   PathBotArt,
   RankedArenaArt,
 } from '../components/ModeIllustrations';
+import { FriendsDrawer } from '../components/FriendsDrawer';
 import {
   MatchConfigDialog,
   type ConfigDialogMode,
@@ -45,11 +46,12 @@ import { BOT_PERSONALITIES, type AIDifficulty, type BotPersonality } from '../ai
 import { getDailyClashNumber, loadDailyClashRecord } from '../puzzles/dailyClash';
 import {
   api,
+  type DirectChallengeDTO,
   type LobbyStatsDTO,
   type MatchHistoryItemDTO,
 } from '../services/api';
 import { useAuthStore } from '../stores/useAuthStore';
-import { useGameStore, type TimeControl } from '../stores/useGameStore';
+import { useGameStore, type ArcadeModifier, type TimeControl } from '../stores/useGameStore';
 import { useOnlineStore } from '../stores/useOnlineStore';
 import { usePwaStore } from '../stores/usePwaStore';
 
@@ -124,6 +126,9 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
 
   const [aiDifficulty, setAiDifficulty] = useState<AIDifficulty>('casual');
   const [aiPersonality, setAiPersonality] = useState<BotPersonality>('balanced');
+  const [arcadeModifier, setArcadeModifier] = useState<ArcadeModifier>('standard');
+  const [friendsOpen, setFriendsOpen] = useState(false);
+  const [incomingChallenges, setIncomingChallenges] = useState<DirectChallengeDTO[]>([]);
   const [quickTimePreset, setQuickTimePreset] = useState<{ label: string; sec: number; inc: number }>({ label: '5+3', sec: 300, inc: 3 });
   const dailyClashNum = getDailyClashNumber();
   const dailySolvedToday = Boolean(loadDailyClashRecord()?.solved);
@@ -182,12 +187,22 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
   useEffect(() => {
     if (!token || !isOnline) {
       setRecentMatches([]);
+      setIncomingChallenges([]);
       return;
     }
     api
       .matchHistory(token)
       .then((res) => setRecentMatches(res.matches.slice(0, 4)))
       .catch(() => {});
+    const pollChallenges = () => {
+      api
+        .listFriends(token)
+        .then((res) => setIncomingChallenges(res.incoming_challenges))
+        .catch(() => {});
+    };
+    pollChallenges();
+    const id = window.setInterval(pollChallenges, 10000);
+    return () => window.clearInterval(id);
   }, [token, isOnline]);
 
   const handleQuickPlay = async (timeSec = 300, incSec = 3) => {
@@ -388,6 +403,49 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
         </div>
       )}
 
+      {incomingChallenges.length > 0 && (
+        <div
+          data-testid="incoming-challenge-banner"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/45 bg-amber-500/12 px-4 py-3"
+        >
+          <div className="flex items-center gap-2.5 text-xs">
+            <Swords className="h-4 w-4 shrink-0 text-amber-500" />
+            <span className="font-bold text-[var(--pc-text)]">
+              {incomingChallenges[0].challenger.display_name} challenged you to a{' '}
+              {Math.round(incomingChallenges[0].time_control_sec / 60)}+{incomingChallenges[0].increment_sec} duel!
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={async () => {
+                if (!token) return;
+                const res = await api.respondDirectChallenge(incomingChallenges[0].id, 'accept', token);
+                setIncomingChallenges((prev) => prev.slice(1));
+                if (res.match?.id) {
+                  const ok = await loadMatch(res.match.id);
+                  if (ok) onEnterOnlineMatch();
+                }
+              }}
+              className="rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-bold text-slate-950 hover:bg-emerald-400"
+            >
+              Accept Duel
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                if (!token) return;
+                await api.respondDirectChallenge(incomingChallenges[0].id, 'decline', token);
+                setIncomingChallenges((prev) => prev.slice(1));
+              }}
+              className="rounded-lg border border-[var(--pc-border)] px-2.5 py-1.5 text-xs text-[var(--pc-text-muted)]"
+            >
+              Decline
+            </button>
+          </div>
+        </div>
+      )}
+
       {(onlineError || statusNotice) && (
         <div className="rounded-xl border border-[#22D3EE]/35 bg-[#22D3EE]/10 px-4 py-2.5 text-xs font-medium text-[var(--pc-text)]">
           {onlineError || statusNotice}
@@ -569,11 +627,27 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
 
               <button
                 type="button"
+                data-testid="open-friends-drawer-btn"
+                disabled={!isOnline}
+                onClick={() => setFriendsOpen(true)}
+                className="relative inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-[var(--pc-border-strong)] bg-[var(--pc-surface)] px-4 py-2.5 text-xs font-bold text-[var(--pc-text)] transition hover:border-[#8B5CF6] disabled:opacity-50"
+              >
+                <Users className="h-4 w-4 text-[#8B5CF6]" />
+                Friends
+                {incomingChallenges.length > 0 && (
+                  <span className="ml-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-extrabold text-slate-950">
+                    {incomingChallenges.length}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
                 onClick={onOpenTutorial}
                 className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-transparent px-3.5 py-2.5 text-xs font-semibold text-[var(--pc-text-muted)] transition hover:border-[var(--pc-border)] hover:bg-[var(--pc-elevated)] hover:text-[var(--pc-text)]"
               >
                 <BookOpen className="h-4 w-4" />
-                Learn to Play
+                Academy
               </button>
             </div>
           </div>
@@ -683,6 +757,31 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
               ))}
             </div>
 
+            {/* Arcade Modifiers */}
+            <div className="mt-2 flex flex-wrap items-center gap-1">
+              {(
+                [
+                  { id: 'standard', label: 'Standard' },
+                  { id: 'fog_of_war', label: '🌫️ Fog of War' },
+                  { id: 'fortress', label: '🏰 Fortress (14W)' },
+                ] as const
+              ).map((mod) => (
+                <button
+                  key={mod.id}
+                  type="button"
+                  data-testid={`arcade-modifier-${mod.id}`}
+                  onClick={() => setArcadeModifier(mod.id)}
+                  className={`rounded-lg border px-2 py-0.5 text-[10px] font-bold transition ${
+                    arcadeModifier === mod.id
+                      ? 'border-amber-500 bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                      : 'border-[var(--pc-border)] bg-[var(--pc-bg)] text-[var(--pc-text-muted)] hover:text-[var(--pc-text)]'
+                  }`}
+                >
+                  {mod.label}
+                </button>
+              ))}
+            </div>
+
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2.5">
               <div className="flex items-center gap-1 rounded-xl border border-[var(--pc-border)] bg-[var(--pc-bg)] p-1">
                 {AI_PRESETS.map((lvl) => (
@@ -715,7 +814,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                   type="button"
                   data-testid="play-computer-btn"
                   onClick={() => {
-                    startMatch({ mode: 'computer', aiDifficulty, aiPersonality });
+                    startMatch({ mode: 'computer', aiDifficulty, aiPersonality, arcadeModifier });
                     onEnterOfflineMatch();
                   }}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--pc-elevated)] px-4 py-2.5 text-xs font-bold text-[var(--pc-text)] ring-1 ring-[var(--pc-border-strong)] transition hover:bg-[#8B5CF6] hover:text-white hover:ring-[#8B5CF6]"
@@ -863,7 +962,33 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
           More Ways to Play
         </h2>
 
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+          <button
+            type="button"
+            data-testid="hyper-blitz-7x7-btn"
+            onClick={() => {
+              startMatch({
+                mode: 'computer',
+                boardSize: 7,
+                wallsPerPlayer: 6,
+                aiDifficulty,
+                aiPersonality,
+                arcadeModifier: 'standard',
+                timeControl: { id: '1+0', label: '1+0', initialSeconds: 60, incrementSeconds: 0 },
+              });
+              onEnterOfflineMatch();
+            }}
+            className="pc-panel-interactive flex items-center gap-3 rounded-xl border border-amber-500/35 bg-amber-500/5 p-3.5 text-left"
+          >
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500/18 text-amber-500">
+              <Zap className="h-4.5 w-4.5" />
+            </span>
+            <div className="min-w-0">
+              <div className="truncate text-xs font-extrabold text-[var(--pc-text)]">7×7 Hyper-Blitz</div>
+              <div className="truncate text-[11px] text-[var(--pc-text-muted)]">1+0 · 6 Walls · Fast</div>
+            </div>
+          </button>
+
           <button
             type="button"
             data-testid="play-local-btn"
@@ -1415,6 +1540,12 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
         mode={configMode}
         onClose={() => setConfigMode(null)}
         onStart={(cfg) => void handleConfigStart(cfg)}
+      />
+      <FriendsDrawer
+        open={friendsOpen}
+        onClose={() => setFriendsOpen(false)}
+        onEnterOnlineMatch={onEnterOnlineMatch}
+        onOpenProfile={(u) => onOpenProfile(u)}
       />
     </div>
   );

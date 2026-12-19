@@ -922,3 +922,67 @@ class MatchReactionsAndRivalryTest(TestCase):
         self.assertEqual(h2h["p2_wins"], 1)
 
 
+class FriendsAndDirectChallengeTest(TestCase):
+    """Tests for Friendship requests, online presence, 1-tap Direct Challenges, and aligned Rank Tiers."""
+
+    def _guest(self, name: str) -> tuple[APIClient, dict]:
+        client = APIClient()
+        res = client.post("/api/auth/guest/", {"display_name": name}, format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        client.credentials(HTTP_AUTHORIZATION=f"Token {res.data['token']}")
+        return client, res.data["profile"]
+
+    def test_friend_request_accept_online_presence_and_direct_challenge(self) -> None:
+        from apps.accounts.models import get_rating_division
+
+        # Verify backend rank tiers align with frontend RANK_TIERS (1100/1300/1500/1700/1900)
+        self.assertEqual(get_rating_division(1050)["id"], "bronze")
+        self.assertEqual(get_rating_division(1200)["id"], "silver")
+        self.assertEqual(get_rating_division(1350)["id"], "gold")
+        self.assertEqual(get_rating_division(1550)["id"], "platinum")
+        self.assertEqual(get_rating_division(1750)["id"], "diamond")
+        self.assertEqual(get_rating_division(1950)["id"], "grandmaster")
+
+        c1, p1 = self._guest("FriendOne")
+        c2, p2 = self._guest("FriendTwo")
+
+        # 1. Send friend request
+        req = c1.post("/api/auth/friends/request/", {"username": p2["username"]}, format="json")
+        self.assertEqual(req.status_code, 201, req.data)
+        self.assertEqual(req.data["status"], "pending")
+        fr_id = req.data["friendship_id"]
+
+        # 2. FriendTwo sees incoming request and accepts
+        lst2 = c2.get("/api/auth/friends/")
+        self.assertEqual(lst2.status_code, 200)
+        self.assertEqual(len(lst2.data["incoming_requests"]), 1)
+
+        acc = c2.post(f"/api/auth/friends/{fr_id}/respond/", {"action": "accept"}, format="json")
+        self.assertEqual(acc.status_code, 200)
+        self.assertEqual(acc.data["status"], "accepted")
+
+        # 3. FriendOne sees FriendTwo in friends list with live is_online=True
+        lst1 = c1.get("/api/auth/friends/")
+        self.assertEqual(len(lst1.data["friends"]), 1)
+        self.assertEqual(lst1.data["friends"][0]["player"]["username"], p2["username"])
+        self.assertTrue(lst1.data["friends"][0]["is_online"])
+
+        # 4. FriendOne sends 1-tap 3+2 Direct Challenge
+        ch = c1.post(
+            "/api/auth/challenges/",
+            {"username": p2["username"], "time_control_sec": 180, "increment_sec": 2, "board_size": 9, "walls_per_player": 10},
+            format="json",
+        )
+        self.assertEqual(ch.status_code, 201, ch.data)
+        ch_id = ch.data["challenge"]["id"]
+
+        # 5. FriendTwo accepts -> live GameMatch is created immediately!
+        ch_acc = c2.post(f"/api/auth/challenges/{ch_id}/respond/", {"action": "accept"}, format="json")
+        self.assertEqual(ch_acc.status_code, 200, ch_acc.data)
+        self.assertIsNotNone(ch_acc.data.get("match"))
+        self.assertEqual(ch_acc.data["match"]["status"], "playing")
+        self.assertEqual(ch_acc.data["match"]["time_control_sec"], 180)
+        self.assertEqual(ch_acc.data["match"]["increment_sec"], 2)
+
+
+

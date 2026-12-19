@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import secrets
+import uuid
 from datetime import timedelta
 
 from django.conf import settings
@@ -9,17 +10,17 @@ from django.utils import timezone
 
 
 def get_rating_division(elo: int) -> dict:
-    if elo >= 1800:
-        return {"id": "grandmaster", "label": "Grandmaster", "color": "#F59E0B"}
-    if elo >= 1600:
-        return {"id": "diamond", "label": "Diamond", "color": "#22D3EE"}
-    if elo >= 1400:
-        return {"id": "platinum", "label": "Platinum", "color": "#A78BFA"}
-    if elo >= 1250:
-        return {"id": "gold", "label": "Gold", "color": "#FACC15"}
+    if elo >= 1900:
+        return {"id": "grandmaster", "label": "Grandmaster", "color": "#F43F5E"}
+    if elo >= 1700:
+        return {"id": "diamond", "label": "Diamond", "color": "#8B5CF6"}
+    if elo >= 1500:
+        return {"id": "platinum", "label": "Platinum", "color": "#22D3EE"}
+    if elo >= 1300:
+        return {"id": "gold", "label": "Gold", "color": "#F59E0B"}
     if elo >= 1100:
-        return {"id": "silver", "label": "Silver", "color": "#CBD5E1"}
-    return {"id": "bronze", "label": "Bronze", "color": "#D97706"}
+        return {"id": "silver", "label": "Silver", "color": "#94A3B8"}
+    return {"id": "bronze", "label": "Bronze", "color": "#CD7F32"}
 
 
 class PlayerProfile(models.Model):
@@ -230,3 +231,67 @@ class PasswordResetToken(models.Model):
 
     def is_valid(self) -> bool:
         return not self.used and timezone.now() <= self.expires_at
+
+
+class Friendship(models.Model):
+    STATUS_CHOICES = [
+        ("pending", "Pending"),
+        ("accepted", "Accepted"),
+        ("declined", "Declined"),
+    ]
+
+    requester = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="friendships_sent",
+    )
+    addressee = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="friendships_received",
+    )
+    status = models.CharField(max_length=16, choices=STATUS_CHOICES, default="pending", db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-updated_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["requester", "addressee"],
+                name="unique_friendship_direction",
+            )
+        ]
+
+
+class DirectChallenge(models.Model):
+    STATUS_CHOICES = [
+        ("pending", "Pending"),
+        ("accepted", "Accepted"),
+        ("declined", "Declined"),
+        ("cancelled", "Cancelled"),
+        ("expired", "Expired"),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    challenger = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="challenges_sent",
+    )
+    challenged = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="challenges_received",
+    )
+    board_size = models.PositiveSmallIntegerField(default=9)
+    walls_per_player = models.PositiveSmallIntegerField(default=10)
+    time_control_sec = models.PositiveIntegerField(default=180)
+    increment_sec = models.PositiveSmallIntegerField(default=2)
+    status = models.CharField(max_length=16, choices=STATUS_CHOICES, default="pending", db_index=True)
+    match_id = models.UUIDField(null=True, blank=True, db_index=True)
+    expires_at = models.DateTimeField(db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]

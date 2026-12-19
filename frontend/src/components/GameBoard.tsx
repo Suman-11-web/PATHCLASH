@@ -73,6 +73,14 @@ interface GameBoardProps {
   animatePly?: number;
   /** Optional max-width CSS class override for responsive desktop/mobile scaling */
   className?: string;
+  /** Allow queueing 1 premove during opponent's turn (Bullet / Blitz) */
+  allowPremove?: boolean;
+  premove?: MoveAction | null;
+  onSelectPremove?: (action: MoveAction | null) => void;
+  premoveSeat?: number | null;
+  /** Fog of War arcade modifier: hide opponent walls beyond radius 3 */
+  fogOfWar?: boolean;
+  fogViewerSeat?: number;
 }
 
 const EXTRA_4P_COLORS = ['#F59E0B', '#EC4899'];
@@ -185,6 +193,12 @@ const GameBoardInner: React.FC<GameBoardProps> = ({
   onExternalWallDrop,
   animatePly,
   className = 'max-w-[min(680px,calc(100vh-120px))]',
+  allowPremove = false,
+  premove = null,
+  onSelectPremove,
+  premoveSeat = null,
+  fogOfWar = false,
+  fogViewerSeat = 0,
 }) => {
   const storeBoardTheme = useSettingsStore((s) => s.boardTheme);
   const storePawnShape = useSettingsStore((s) => s.pawnShape);
@@ -194,6 +208,9 @@ const GameBoardInner: React.FC<GameBoardProps> = ({
   const storeHighContrast = useSettingsStore((s) => s.highContrast);
   const storeAnim = useSettingsStore((s) => s.animationIntensity);
   const storeReducedMotion = useSettingsStore((s) => s.reducedMotion);
+  const equippedTrail = useSettingsStore((s) => s.equippedTrail);
+  const equippedWallEffect = useSettingsStore((s) => s.equippedWallEffect);
+  const equippedVictoryAura = useSettingsStore((s) => s.equippedVictoryAura);
 
   const boardThemeId = previewOverride?.boardTheme ?? storeBoardTheme;
   const pawnShape = previewOverride?.pawnShape ?? storePawnShape;
@@ -232,6 +249,8 @@ const GameBoardInner: React.FC<GameBoardProps> = ({
   const [shaking, setShaking] = useState(false);
   const lastSeenPlyRef = useRef<number>(game.ply);
   const [newlyAnimatedPly, setNewlyAnimatedPly] = useState<number>(-1);
+  const prevPawnPosRef = useRef<Record<number, Position>>({});
+  const [sparkTrail, setSparkTrail] = useState<{ from: Position; to: Position; color: string; ply: number } | null>(null);
 
   const N = game.boardSize;
   const isFourPlayer = game.players.length === 4;
@@ -248,11 +267,29 @@ const GameBoardInner: React.FC<GameBoardProps> = ({
     if (targetPly > lastSeenPlyRef.current) {
       lastSeenPlyRef.current = targetPly;
       setNewlyAnimatedPly(targetPly);
+      const last = game.moveHistory[game.moveHistory.length - 1];
+      if (equippedTrail === 'trail-spark' && last?.action.type === 'pawn') {
+        const prevPos = prevPawnPosRef.current[last.playerId];
+        if (prevPos && (prevPos.row !== last.action.to.row || prevPos.col !== last.action.to.col)) {
+          setSparkTrail({
+            from: prevPos,
+            to: last.action.to,
+            color: playerColors[last.playerId] ?? theme.p1Color,
+            ply: targetPly,
+          });
+        }
+      }
     } else if (targetPly < lastSeenPlyRef.current) {
       lastSeenPlyRef.current = targetPly;
       setNewlyAnimatedPly(-1);
+      setSparkTrail(null);
     }
-  }, [game.ply, animatePly]);
+    const nextPositions: Record<number, Position> = {};
+    for (const p of game.players) {
+      nextPositions[p.id] = { ...p.position };
+    }
+    prevPawnPosRef.current = nextPositions;
+  }, [game.ply, animatePly, game.moveHistory, game.players, equippedTrail, playerColors, theme.p1Color]);
 
   // Clear ALL stale previews & transient drag state whenever turn, ply, mode, rotation, or status changes
   useEffect(() => {
@@ -592,7 +629,42 @@ const GameBoardInner: React.FC<GameBoardProps> = ({
   };
 
   const handleSvgPointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!isInteractive || !svgRef.current) return;
+    if (!svgRef.current) return;
+    if (!isInteractive) {
+      if (allowPremove && onSelectPremove && game.status === 'playing' && premoveSeat !== null) {
+        const viewerPlayer = game.players[premoveSeat];
+        if (!viewerPlayer || viewerPlayer.eliminated) return;
+        const svgPt = clientToSvgPoint(svgRef.current, e.clientX, e.clientY, N);
+        const hit = hitTestBoardPoint(svgPt.x, svgPt.y, N, rotated, {
+          forcedOrientation,
+          isTouch: e.pointerType === 'touch',
+        });
+        if (hit.kind === 'wall' && viewerPlayer.wallsRemaining > 0) {
+          const isSame =
+            premove?.type === 'wall' &&
+            premove.wall.row === hit.wall.row &&
+            premove.wall.col === hit.wall.col &&
+            premove.wall.orientation === hit.wall.orientation;
+          onSelectPremove(isSame ? null : { type: 'wall', wall: hit.wall });
+          return;
+        }
+        if (hit.kind === 'cell') {
+          const dist =
+            Math.abs(hit.row - viewerPlayer.position.row) +
+            Math.abs(hit.col - viewerPlayer.position.col);
+          if (dist >= 1 && dist <= 2) {
+            const isSame =
+              premove?.type === 'pawn' &&
+              premove.to.row === hit.row &&
+              premove.to.col === hit.col;
+            onSelectPremove(isSame ? null : { type: 'pawn', to: { row: hit.row, col: hit.col } });
+          } else if (premove) {
+            onSelectPremove(null);
+          }
+        }
+      }
+      return;
+    }
 
     // 1. Finish pawn drag
     if (pawnDrag && e.pointerId === pawnDrag.pointerId) {
@@ -689,11 +761,18 @@ const GameBoardInner: React.FC<GameBoardProps> = ({
     const thickness = wallDesign === 'minimal' ? BOARD_GAP - 5 : BOARD_GAP - 2;
     const rx = wallDesign === 'beveled' ? 2 : thickness / 2;
     const offset = (BOARD_GAP - thickness) / 2;
+    const prismActive = equippedWallEffect === 'wall-prism';
     const effectiveStroke =
-      wallDesign === 'laser' ? '#22D3EE' : highContrast ? '#FFFFFF' : stroke;
+      wallDesign === 'laser'
+        ? '#22D3EE'
+        : prismActive
+          ? '#38BDF8'
+          : highContrast
+            ? '#FFFFFF'
+            : stroke;
     const effectiveFilter =
-      glow || wallDesign === 'laser'
-        ? `drop-shadow(0 0 ${wallDesign === 'laser' ? '9px rgba(34,211,238,0.8)' : '7px rgba(139,92,246,0.65)'})`
+      glow || wallDesign === 'laser' || prismActive
+        ? `drop-shadow(0 0 ${wallDesign === 'laser' ? '9px rgba(34,211,238,0.8)' : prismActive ? '8px rgba(56,189,248,0.75)' : '7px rgba(139,92,246,0.65)'})`
         : undefined;
 
     const x =
@@ -995,8 +1074,37 @@ const GameBoardInner: React.FC<GameBoardProps> = ({
           );
         })}
 
+        {/* Fog of War dim overlay for distant cells */}
+        {fogOfWar &&
+          game.players[fogViewerSeat] &&
+          Array.from({ length: N }).map((_, r) =>
+            Array.from({ length: N }).map((__, c) => {
+              const vp = game.players[fogViewerSeat].position;
+              const dist = Math.abs(r - vp.row) + Math.abs(c - vp.col);
+              if (dist <= 3) return null;
+              return (
+                <rect
+                  key={`fog-${r}-${c}`}
+                  x={cellX(c)}
+                  y={cellY(r)}
+                  width={BOARD_CELL}
+                  height={BOARD_CELL}
+                  rx={8}
+                  fill="#020617"
+                  opacity={0.42}
+                  pointerEvents="none"
+                />
+              );
+            })
+          )}
+
         {/* Placed walls */}
         {game.walls.map((w, idx) => {
+          if (fogOfWar && game.players[fogViewerSeat] && w.placedBy !== fogViewerSeat) {
+            const vp = game.players[fogViewerSeat].position;
+            const dist = Math.abs(w.row - vp.row) + Math.abs(w.col - vp.col);
+            if (dist > 3) return null;
+          }
           const isLatest =
             lastMove?.action.type === 'wall' &&
             lastMove.action.wall.row === w.row &&
@@ -1021,6 +1129,62 @@ const GameBoardInner: React.FC<GameBoardProps> = ({
             </g>
           );
         })}
+
+        {/* Queued Bullet/Blitz Premove Overlay */}
+        {premove && premove.type === 'pawn' && (
+          <g data-testid="premove-overlay" pointerEvents="none">
+            <rect
+              x={cellX(premove.to.col) + 2}
+              y={cellY(premove.to.row) + 2}
+              width={BOARD_CELL - 4}
+              height={BOARD_CELL - 4}
+              rx={8}
+              fill="rgba(245, 158, 11, 0.25)"
+              stroke="#F59E0B"
+              strokeWidth={2.5}
+              strokeDasharray="5 4"
+            />
+            <circle
+              cx={cellX(premove.to.col) + BOARD_CELL / 2}
+              cy={cellY(premove.to.row) + BOARD_CELL / 2}
+              r={6}
+              fill="#F59E0B"
+              opacity={0.9}
+            />
+          </g>
+        )}
+        {premove && premove.type === 'wall' && (
+          <g data-testid="premove-overlay" pointerEvents="none">
+            {renderWallRect(
+              premove.wall.row,
+              premove.wall.col,
+              premove.wall.orientation,
+              'rgba(245, 158, 11, 0.72)',
+              '#FDE68A',
+              0.88,
+              true
+            )}
+          </g>
+        )}
+
+        {/* Equippable Velocity Spark Trail */}
+        {sparkTrail && !noMotion && (
+          <motion.line
+            key={`trail-${sparkTrail.ply}`}
+            x1={cellX(sparkTrail.from.col) + BOARD_CELL / 2}
+            y1={cellY(sparkTrail.from.row) + BOARD_CELL / 2}
+            x2={cellX(sparkTrail.to.col) + BOARD_CELL / 2}
+            y2={cellY(sparkTrail.to.row) + BOARD_CELL / 2}
+            stroke={sparkTrail.color}
+            strokeWidth={7}
+            strokeLinecap="round"
+            initial={{ opacity: 0.85 }}
+            animate={{ opacity: 0 }}
+            transition={{ duration: 0.65, ease: 'easeOut' }}
+            style={{ filter: `drop-shadow(0 0 8px ${sparkTrail.color})` }}
+            pointerEvents="none"
+          />
+        )}
 
         {/* Active wall preview (valid uses player's theme color; invalid uses subtle red) */}
         {activePreview && previewValidation && (
@@ -1073,15 +1237,29 @@ const GameBoardInner: React.FC<GameBoardProps> = ({
               pointerEvents="none"
             >
               {isActiveTurn && !isBeingDragged && (
-                <circle
-                  cx={0}
-                  cy={0}
-                  r={21}
-                  fill="none"
-                  stroke={fill}
-                  strokeWidth={highContrast ? 3 : 2.5}
-                  opacity={highContrast ? 0.92 : 0.65}
-                />
+                equippedVictoryAura && !noMotion ? (
+                  <motion.circle
+                    cx={0}
+                    cy={0}
+                    r={22}
+                    fill="none"
+                    stroke={equippedVictoryAura === 'aura-diamond' ? '#38BDF8' : '#F59E0B'}
+                    strokeWidth={3}
+                    animate={{ scale: [0.95, 1.12, 0.95], opacity: [0.55, 0.95, 0.55] }}
+                    transition={{ duration: 1.6, repeat: Infinity, ease: 'easeInOut' }}
+                    style={{ filter: `drop-shadow(0 0 8px ${equippedVictoryAura === 'aura-diamond' ? '#38BDF8' : '#F59E0B'})` }}
+                  />
+                ) : (
+                  <circle
+                    cx={0}
+                    cy={0}
+                    r={21}
+                    fill="none"
+                    stroke={fill}
+                    strokeWidth={highContrast ? 3 : 2.5}
+                    opacity={highContrast ? 0.92 : 0.65}
+                  />
+                )
               )}
               {renderPawnGlyph(
                 pawnShape,

@@ -235,6 +235,36 @@ export interface HeadToHeadDTO {
   total: number;
 }
 
+export interface FriendEntryDTO {
+  friendship_id: number;
+  status: string;
+  is_online: boolean;
+  player: PlayerProfileDTO;
+  created_at: string;
+}
+
+export interface DirectChallengeDTO {
+  id: string;
+  status: string;
+  board_size: number;
+  walls_per_player: number;
+  time_control_sec: number;
+  increment_sec: number;
+  match_id: string | null;
+  challenger: PlayerProfileDTO;
+  challenged: PlayerProfileDTO;
+  expires_at: string;
+  created_at: string;
+}
+
+export interface FriendsOverviewDTO {
+  friends: FriendEntryDTO[];
+  incoming_requests: FriendEntryDTO[];
+  outgoing_requests: FriendEntryDTO[];
+  incoming_challenges: DirectChallengeDTO[];
+  outgoing_challenges: DirectChallengeDTO[];
+}
+
 export interface OnlineMatchDTO {
   id: string;
   room_code: string | null;
@@ -587,6 +617,46 @@ export const api = {
 
   reportPlayer: (token: string, payload: { username: string; category: string; details: string; match_id?: string | null }) =>
     request<{ report_id: number; status: string }>('/auth/reports/', { method: 'POST', token, body: payload }),
+
+  // Friends & 1-Tap Direct Challenges
+  listFriends: (token: string) =>
+    request<FriendsOverviewDTO>('/auth/friends/', { token }),
+
+  sendFriendRequest: (username: string, token: string) =>
+    request<{ status: string; friendship_id?: number }>('/auth/friends/request/', {
+      method: 'POST',
+      token,
+      body: { username },
+    }),
+
+  respondFriendRequest: (friendshipId: number, action: 'accept' | 'decline' | 'remove', token: string) =>
+    request<{ status: string }>(`/auth/friends/${friendshipId}/respond/`, {
+      method: 'POST',
+      token,
+      body: { action },
+    }),
+
+  sendDirectChallenge: (
+    payload: {
+      username: string;
+      time_control_sec?: number;
+      increment_sec?: number;
+      board_size?: 7 | 9 | 11;
+      walls_per_player?: number;
+    },
+    token: string
+  ) =>
+    request<{ challenge: DirectChallengeDTO }>('/auth/challenges/', {
+      method: 'POST',
+      token,
+      body: payload,
+    }),
+
+  respondDirectChallenge: (challengeId: string, action: 'accept' | 'decline' | 'cancel', token: string) =>
+    request<{ status: string; challenge: DirectChallengeDTO; match?: OnlineMatchDTO }>(
+      `/auth/challenges/${challengeId}/respond/`,
+      { method: 'POST', token, body: { action } }
+    ),
 
   leaderboard: (period: 'global' | 'seasonal' | 'weekly' | 'monthly' = 'global', q = '') => {
     const params = new URLSearchParams({ period });

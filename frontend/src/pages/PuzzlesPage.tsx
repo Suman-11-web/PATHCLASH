@@ -11,8 +11,10 @@ import {
   Sparkles,
   Trophy,
   WifiOff,
+  Zap,
 } from 'lucide-react';
 import { GameBoard } from '../components/GameBoard';
+import { PuzzleRushPanel } from '../components/PuzzleRushPanel';
 import { applyMove, createInitialState, validateMove } from '../game-engine';
 import type { GameState, MoveAction, WallOrientation } from '../game-engine/types';
 import {
@@ -78,6 +80,7 @@ export const PuzzlesPage: React.FC = () => {
   const { token, ensureSession } = useAuthStore();
   const isOnline = usePwaStore((s) => s.isOnline);
   const [offlineMode, setOfflineMode] = useState(false);
+  const [puzzleTab, setPuzzleTab] = useState<'classic' | 'rush'>('classic');
 
   const [puzzles, setPuzzles] = useState<PuzzleDTO[]>([]);
   const [stats, setStats] = useState<PuzzleStatsDTO>({
@@ -353,6 +356,37 @@ export const PuzzlesPage: React.FC = () => {
         </div>
       </div>
 
+      {/* Mode Switcher: Classic & Daily Clash vs Puzzle Rush & Survival */}
+      <div className="mb-5 flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          data-testid="puzzles-tab-classic"
+          onClick={() => setPuzzleTab('classic')}
+          className={`inline-flex items-center gap-1.5 rounded-xl border px-4 py-2 text-xs font-bold transition ${
+            puzzleTab === 'classic'
+              ? 'border-[#8B5CF6] bg-[#8B5CF6] text-white shadow-sm'
+              : 'border-[var(--pc-border)] bg-[var(--pc-surface)] text-[var(--pc-text-muted)] hover:text-[var(--pc-text)]'
+          }`}
+        >
+          <PuzzleIcon className="h-3.5 w-3.5" /> Classic &amp; Daily Clash
+        </button>
+        <button
+          type="button"
+          data-testid="puzzles-tab-rush"
+          onClick={() => setPuzzleTab('rush')}
+          className={`inline-flex items-center gap-1.5 rounded-xl border px-4 py-2 text-xs font-bold transition ${
+            puzzleTab === 'rush'
+              ? 'border-amber-500 bg-amber-500 text-slate-950 shadow-sm'
+              : 'border-[var(--pc-border)] bg-[var(--pc-surface)] text-[var(--pc-text-muted)] hover:text-[var(--pc-text)]'
+          }`}
+        >
+          <Zap className="h-3.5 w-3.5" /> Puzzle Rush &amp; Survival
+        </button>
+      </div>
+
+      {puzzleTab === 'rush' ? (
+        <PuzzleRushPanel />
+      ) : (
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
         {/* Left: Interactive Puzzle Board */}
         <div className="space-y-4">
@@ -681,6 +715,7 @@ export const PuzzlesPage: React.FC = () => {
           </div>
         </div>
       </div>
+      )}
     </div>
   );
 };

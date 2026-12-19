@@ -36,6 +36,8 @@ export const TIME_CONTROLS: readonly TimeControl[] = [
   { id: '10+5', label: '10 + 5 Classical', initialSeconds: 600, incrementSeconds: 5 },
 ] as const;
 
+export type ArcadeModifier = 'standard' | 'fog_of_war' | 'fortress';
+
 export interface MatchSetup {
   mode: PlayMode;
   playerCount: 2 | 4;
@@ -43,6 +45,7 @@ export interface MatchSetup {
   wallsPerPlayer: number;
   aiDifficulty: AIDifficulty;
   aiPersonality?: BotPersonality;
+  arcadeModifier?: ArcadeModifier;
   aiSlots: boolean[];
   timeControl: TimeControl;
   player1Name: string;
@@ -90,6 +93,7 @@ const DEFAULT_SETUP: MatchSetup = {
   wallsPerPlayer: 10,
   aiDifficulty: 'casual',
   aiPersonality: 'balanced',
+  arcadeModifier: 'standard',
   aiSlots: [false, true],
   timeControl: TIME_CONTROLS[0],
   player1Name: 'You',
@@ -307,6 +311,11 @@ export const useGameStore = create<GameStoreState>((set, get) => {
       aiClient.cancelAll();
       const prev = get().setup;
       const merged: MatchSetup = { ...prev, ...partial };
+      if (partial?.arcadeModifier === 'fortress' && partial?.wallsPerPlayer === undefined) {
+        merged.wallsPerPlayer = 14;
+      } else if (partial?.arcadeModifier === 'standard' && partial?.wallsPerPlayer === undefined && prev.wallsPerPlayer === 14) {
+        merged.wallsPerPlayer = merged.boardSize === 7 ? 6 : 10;
+      }
 
       if (merged.mode === 'local_4p') {
         merged.playerCount = 4;

@@ -21,6 +21,8 @@ from rest_framework.views import APIView
 from .achievements import ensure_achievement_catalog
 from .models import (
     Achievement,
+    DirectChallenge,
+    Friendship,
     PasswordResetToken,
     PlayerAchievement,
     PlayerBlock,
@@ -898,3 +900,267 @@ def count_online_players() -> int:
         .distinct()
         .count()
     )
+
+
+def _is_profile_online(profile: PlayerProfile, cutoff) -> bool:
+    return bool(profile.show_online_status and profile.last_seen and profile.last_seen >= cutoff)
+
+
+def _serialize_challenge(ch: DirectChallenge) -> dict:
+    c1 = get_or_create_profile(ch.challenger)
+    c2 = get_or_create_profile(ch.challenged)
+    return {
+        "id": str(ch.id),
+        "challenger": serialize_profile(c1),
+        "challenged": serialize_profile(c2),
+        "board_size": ch.board_size,
+        "walls_per_player": ch.walls_per_player,
+        "time_control_sec": ch.time_control_sec,
+        "increment_sec": ch.increment_sec,
+        "status": ch.status,
+        "match_id": str(ch.match_id) if ch.match_id else None,
+        "expires_at": ch.expires_at.isoformat(),
+        "created_at": ch.created_at.isoformat(),
+    }
+
+
+class FriendsListView(APIView):
+    """Lists accepted friends (with live online presence), friend requests, and pending direct challenges."""
+
+    permission_classes = [IsAuthenticated]
+    throttle_scope = "poll"
+
+    def get(self, request):
+        me = request.user
+        get_or_create_profile(me).touch_online()
+        now = timezone.now()
+        window_sec = getattr(settings, "PATHCLASH_PRESENCE_WINDOW_SEC", 90)
+        online_cutoff = now - timedelta(seconds=window_sec)
+
+        DirectChallenge.objects.filter(status="pending", expires_at__lte=now).update(status="expired")
+
+        rows = list(
+            Friendship.objects.filter(Q(requester=me) | Q(addressee=me))
+            .select_related("requester", "addressee")
+            .order_by("-updated_at")
+        )
+
+        friends = []
+        incoming_requests = []
+        outgoing_requests = []
+        for f in rows:
+            other = f.addressee if f.requester_id == me.id else f.requester
+            other_prof = get_or_create_profile(other)
+            entry = {
+                "friendship_id": f.id,
+                "player": serialize_profile(other_prof),
+                "is_online": _is_profile_online(other_prof, online_cutoff),
+                "created_at": f.created_at.isoformat(),
+            }
+            if f.status == "accepted":
+                friends.append(entry)
+            elif f.status == "pending":
+                if f.addressee_id == me.id:
+                    incoming_requests.append(entry)
+                else:
+                    outgoing_requests.append(entry)
+
+        friends.sort(key=lambda item: (not item["is_online"], item["player"]["display_name"].lower()))
+
+        incoming_challenges = [
+            _serialize_challenge(ch)
+            for ch in DirectChallenge.objects.filter(challenged=me, status="pending", expires_at__gt=now)
+            .select_related("challenger", "challenged")[:10]
+        ]
+        outgoing_challenges = [
+            _serialize_challenge(ch)
+            for ch in DirectChallenge.objects.filter(
+                challenger=me, status__in=["pending", "accepted"], created_at__gte=now - timedelta(minutes=5)
+            )
+            .select_related("challenger", "challenged")[:10]
+        ]
+
+        return Response(
+            {
+                "friends": friends,
+                "incoming_requests": incoming_requests,
+                "outgoing_requests": outgoing_requests,
+                "incoming_challenges": incoming_challenges,
+                "outgoing_challenges": outgoing_challenges,
+            }
+        )
+
+
+class FriendRequestCreateView(APIView):
+    permission_classes = [IsAuthenticated]
+    throttle_scope = "reports"
+
+    def post(self, request):
+        target_username = str(request.data.get("username", "")).strip()
+        target = User.objects.filter(username__iexact=target_username).first()
+        if not target:
+            return Response({"error": "Player not found."}, status=status.HTTP_404_NOT_FOUND)
+        if target.id == request.user.id:
+            return Response({"error": "You cannot add yourself as a friend."}, status=status.HTTP_400_BAD_REQUEST)
+
+        target_prof = get_or_create_profile(target)
+        if not target_prof.allow_friend_requests:
+            return Response({"error": "This player is not accepting friend requests."}, status=status.HTTP_403_FORBIDDEN)
+        if PlayerBlock.objects.filter(
+            Q(blocker=request.user, blocked=target) | Q(blocker=target, blocked=request.user)
+        ).exists():
+            return Response({"error": "Unable to send friend request to this player."}, status=status.HTTP_403_FORBIDDEN)
+
+        existing = Friendship.objects.filter(
+            Q(requester=request.user, addressee=target) | Q(requester=target, addressee=request.user)
+        ).first()
+        if existing:
+            if existing.status == "accepted":
+                return Response({"status": "already_friends", "friendship_id": existing.id})
+            if existing.status == "pending" and existing.addressee_id == request.user.id:
+                existing.status = "accepted"
+                existing.save(update_fields=["status", "updated_at"])
+                return Response({"status": "accepted", "friendship_id": existing.id})
+            if existing.status == "declined":
+                existing.requester = request.user
+                existing.addressee = target
+                existing.status = "pending"
+                existing.save(update_fields=["requester", "addressee", "status", "updated_at"])
+                return Response({"status": "pending", "friendship_id": existing.id}, status=status.HTTP_201_CREATED)
+            return Response({"status": "pending", "friendship_id": existing.id})
+
+        f = Friendship.objects.create(requester=request.user, addressee=target, status="pending")
+        return Response({"status": "pending", "friendship_id": f.id}, status=status.HTTP_201_CREATED)
+
+
+class FriendRespondView(APIView):
+    permission_classes = [IsAuthenticated]
+    throttle_scope = "reports"
+
+    def post(self, request, friendship_id: int):
+        action = str(request.data.get("action", "")).strip().lower()
+        f = Friendship.objects.filter(id=friendship_id).filter(
+            Q(requester=request.user) | Q(addressee=request.user)
+        ).first()
+        if not f:
+            return Response({"error": "Friend request not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if action == "accept":
+            if f.addressee_id != request.user.id:
+                return Response({"error": "Only the recipient can accept a friend request."}, status=status.HTTP_403_FORBIDDEN)
+            f.status = "accepted"
+            f.save(update_fields=["status", "updated_at"])
+            return Response({"status": "accepted", "friendship_id": f.id})
+        if action == "decline":
+            f.status = "declined"
+            f.save(update_fields=["status", "updated_at"])
+            return Response({"status": "declined", "friendship_id": f.id})
+        if action == "remove":
+            f.delete()
+            return Response({"status": "removed"})
+        return Response({"error": "Invalid action."}, status=status.HTTP_400_BAD_REQUEST)
+
+
+class DirectChallengeCreateView(APIView):
+    permission_classes = [IsAuthenticated]
+    throttle_scope = "reports"
+
+    def post(self, request):
+        target_username = str(request.data.get("username", "")).strip()
+        target = User.objects.filter(username__iexact=target_username).first()
+        if not target:
+            return Response({"error": "Opponent not found."}, status=status.HTTP_404_NOT_FOUND)
+        if target.id == request.user.id:
+            return Response({"error": "You cannot challenge yourself."}, status=status.HTTP_400_BAD_REQUEST)
+        if PlayerBlock.objects.filter(
+            Q(blocker=request.user, blocked=target) | Q(blocker=target, blocked=request.user)
+        ).exists():
+            return Response({"error": "Cannot challenge this player."}, status=status.HTTP_403_FORBIDDEN)
+
+        board_size = int(request.data.get("board_size", 9))
+        if board_size not in (7, 9, 11):
+            board_size = 9
+        walls_per_player = max(4, min(14, int(request.data.get("walls_per_player", 6 if board_size == 7 else 10))))
+        time_control_sec = max(0, min(1800, int(request.data.get("time_control_sec", 180))))
+        increment_sec = max(0, min(30, int(request.data.get("increment_sec", 2))))
+
+        now = timezone.now()
+        DirectChallenge.objects.filter(
+            challenger=request.user, challenged=target, status="pending"
+        ).update(status="cancelled")
+
+        ch = DirectChallenge.objects.create(
+            challenger=request.user,
+            challenged=target,
+            board_size=board_size,
+            walls_per_player=walls_per_player,
+            time_control_sec=time_control_sec,
+            increment_sec=increment_sec,
+            status="pending",
+            expires_at=now + timedelta(minutes=2),
+        )
+        return Response({"challenge": _serialize_challenge(ch)}, status=status.HTTP_201_CREATED)
+
+
+class DirectChallengeRespondView(APIView):
+    permission_classes = [IsAuthenticated]
+    throttle_scope = "reports"
+
+    def post(self, request, challenge_id):
+        from apps.games.services import create_match_from_players, serialize_match_state
+
+        action = str(request.data.get("action", "")).strip().lower()
+        with transaction.atomic():
+            ch = (
+                DirectChallenge.objects.select_for_update()
+                .select_related("challenger", "challenged")
+                .filter(id=challenge_id)
+                .filter(Q(challenger=request.user) | Q(challenged=request.user))
+                .first()
+            )
+            if not ch:
+                return Response({"error": "Challenge not found."}, status=status.HTTP_404_NOT_FOUND)
+            if ch.status != "pending":
+                return Response({"error": f"Challenge is already {ch.status}."}, status=status.HTTP_409_CONFLICT)
+            if ch.expires_at <= timezone.now():
+                ch.status = "expired"
+                ch.save(update_fields=["status"])
+                return Response({"error": "Challenge has expired."}, status=status.HTTP_409_CONFLICT)
+
+            if action == "cancel":
+                if ch.challenger_id != request.user.id:
+                    return Response({"error": "Only the challenger can cancel."}, status=status.HTTP_403_FORBIDDEN)
+                ch.status = "cancelled"
+                ch.save(update_fields=["status"])
+                return Response({"challenge": _serialize_challenge(ch)})
+
+            if action == "decline":
+                if ch.challenged_id != request.user.id:
+                    return Response({"error": "Only the challenged player can decline."}, status=status.HTTP_403_FORBIDDEN)
+                ch.status = "declined"
+                ch.save(update_fields=["status"])
+                return Response({"challenge": _serialize_challenge(ch)})
+
+            if action == "accept":
+                if ch.challenged_id != request.user.id:
+                    return Response({"error": "Only the challenged player can accept."}, status=status.HTTP_403_FORBIDDEN)
+                match = create_match_from_players(
+                    ch.challenger,
+                    ch.challenged,
+                    mode="friend",
+                    board_size=ch.board_size,
+                    walls_per_player=ch.walls_per_player,
+                    time_control_sec=ch.time_control_sec,
+                    increment_sec=ch.increment_sec,
+                )
+                ch.status = "accepted"
+                ch.match_id = match.id
+                ch.save(update_fields=["status", "match_id"])
+                return Response(
+                    {
+                        "challenge": _serialize_challenge(ch),
+                        "match": serialize_match_state(match, request_user=request.user),
+                    }
+                )
+
+            return Response({"error": "Invalid action."}, status=status.HTTP_400_BAD_REQUEST)

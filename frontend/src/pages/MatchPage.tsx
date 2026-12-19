@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { createInitialState, getAllShortestDistances } from '../game-engine';
+import { detectOpening } from '../game-engine/openings';
 import type { WallAnchor } from '../game-engine/boardGeometry';
 import type { WallOrientation } from '../game-engine/types';
 import { AmbientEmojiFlow, type AmbientReactionEvent } from '../components/AmbientEmojiFlow';
@@ -203,6 +204,7 @@ export const MatchPage: React.FC<MatchPageProps> = ({
   }, [errorToast, errorNonce, clearError]);
 
   const distances = useMemo(() => getAllShortestDistances(game), [game]);
+  const detectedOpening = useMemo(() => detectOpening(game), [game]);
 
   const rotated =
     setup.mode === 'local' && autoRotateLocal && game.currentPlayerIndex === 1;
@@ -547,6 +549,32 @@ export const MatchPage: React.FC<MatchPageProps> = ({
           </div>
         )}
 
+        {/* Live Opening & Arcade Modifier Pills */}
+        {(detectedOpening || (setup.arcadeModifier && setup.arcadeModifier !== 'standard')) && (
+          <div className="flex w-full max-w-[min(560px,100%)] flex-wrap items-center justify-center gap-1.5">
+            {detectedOpening && (
+              <span
+                data-testid="live-opening-badge"
+                title={detectedOpening.description}
+                className="inline-flex items-center gap-1 rounded-full border border-[#8B5CF6]/35 bg-[#8B5CF6]/12 px-2.5 py-0.5 text-[11px] font-bold text-[#7C3AED] dark:text-[#C4B5FD]"
+              >
+                <span className="rounded bg-[#8B5CF6]/20 px-1 text-[9px] uppercase">{detectedOpening.badge}</span>
+                <span>{detectedOpening.name}</span>
+              </span>
+            )}
+            {setup.arcadeModifier === 'fog_of_war' && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-cyan-500/40 bg-cyan-500/12 px-2.5 py-0.5 text-[11px] font-bold text-cyan-600 dark:text-cyan-300">
+                🌫️ Fog of War
+              </span>
+            )}
+            {setup.arcadeModifier === 'fortress' && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/12 px-2.5 py-0.5 text-[11px] font-bold text-amber-600 dark:text-amber-300">
+                🏰 Fortress (14W)
+              </span>
+            )}
+          </div>
+        )}
+
         {/* Centerpiece Interactive GameBoard */}
         <GameBoard
           game={game}
@@ -562,6 +590,8 @@ export const MatchPage: React.FC<MatchPageProps> = ({
           highlightShortestPath={showShortestPath || game.status === 'finished'}
           externalWallDrag={externalWallDrag}
           onExternalWallDrop={handleExternalWallDrop}
+          fogOfWar={setup.arcadeModifier === 'fog_of_war'}
+          fogViewerSeat={0}
           className={
             focusMode
               ? 'max-w-[min(800px,calc(100dvh-48px))]'
@@ -957,6 +987,8 @@ export const MatchPage: React.FC<MatchPageProps> = ({
         status="finished"
         winnerSeat={game.winnerId}
         winReason={game.winReason ?? null}
+        finalGameState={game}
+        openingName={detectedOpening?.name ?? null}
         viewerSeat={setup.mode === 'computer' ? 0 : null}
         isLocalPassAndPlay={setup.mode === 'local'}
         isFourPlayer={isFourPlayer}

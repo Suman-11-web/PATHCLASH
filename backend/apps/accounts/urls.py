@@ -2,6 +2,11 @@ from django.urls import path
 from .views import (
     ChangePasswordView,
     DeleteAccountView,
+    DirectChallengeCreateView,
+    DirectChallengeRespondView,
+    FriendRequestCreateView,
+    FriendRespondView,
+    FriendsListView,
     GuestSessionView,
     LeaderboardView,
     LoginView,
@@ -32,6 +37,11 @@ urlpatterns = [
     path("blocks/", PlayerBlockView.as_view(), name="auth-blocks"),
     path("blocks/<str:username>/", PlayerBlockView.as_view(), name="auth-unblock"),
     path("reports/", PlayerReportCreateView.as_view(), name="auth-reports"),
+    path("friends/", FriendsListView.as_view(), name="auth-friends"),
+    path("friends/request/", FriendRequestCreateView.as_view(), name="auth-friend-request"),
+    path("friends/<int:friendship_id>/respond/", FriendRespondView.as_view(), name="auth-friend-respond"),
+    path("challenges/", DirectChallengeCreateView.as_view(), name="auth-challenges"),
+    path("challenges/<uuid:challenge_id>/respond/", DirectChallengeRespondView.as_view(), name="auth-challenge-respond"),
     path("leaderboard/", LeaderboardView.as_view(), name="auth-leaderboard"),
     path("players/<str:username>/", PlayerPublicProfileView.as_view(), name="player-profile"),
 ]

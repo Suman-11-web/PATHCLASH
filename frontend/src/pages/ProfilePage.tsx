@@ -17,6 +17,7 @@ import {
   Trash2,
   TrendingUp,
   Trophy,
+  UserPlus,
   UserRound,
 } from 'lucide-react';
 import {
@@ -26,6 +27,7 @@ import {
   type RatingHistoryPointDTO,
 } from '../services/api';
 import { useAuthStore } from '../stores/useAuthStore';
+import { useSettingsStore, type CosmeticSlot } from '../stores/useSettingsStore';
 import { getEarnableCosmetics, getRankTier, getTierProgressPercent } from '../utils/ranks';
 
 const AVATAR_SWATCHES = ['#8B5CF6', '#22D3EE', '#22C55E', '#F59E0B', '#EC4899', '#3B82F6'];
@@ -111,6 +113,11 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     updateAvatarColor,
     changePassword,
   } = useAuthStore();
+  const equippedTrail = useSettingsStore((s) => s.equippedTrail);
+  const equippedWallEffect = useSettingsStore((s) => s.equippedWallEffect);
+  const equippedVictoryAura = useSettingsStore((s) => s.equippedVictoryAura);
+  const equippedTitle = useSettingsStore((s) => s.equippedTitle);
+  const setEquippedCosmetic = useSettingsStore((s) => s.setEquippedCosmetic);
   const targetUsername = username || myProfile?.username || null;
   const isOwnProfile = Boolean(
     myProfile && targetUsername && myProfile.username.toLowerCase() === targetUsername.toLowerCase()
@@ -285,6 +292,20 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     }
   };
 
+  const handleAddFriend = async () => {
+    if (!token) return;
+    try {
+      const res = await api.sendFriendRequest(p.username, token);
+      setActionMsg(
+        res.status === 'accepted' || res.status === 'already_friends'
+          ? `You are now friends with @${p.username}!`
+          : `Friend request sent to @${p.username}.`
+      );
+    } catch (err) {
+      setActionMsg(err instanceof Error ? err.message : 'Could not send friend request.');
+    }
+  };
+
   const handleBlockOther = async () => {
     if (!token) return;
     try {
@@ -358,18 +379,26 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 </div>
               </div>
               {!isOwnProfile && token && (
-                <div className="mt-2 flex gap-2">
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    data-testid="profile-add-friend-btn"
+                    onClick={() => void handleAddFriend()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#8B5CF6]/45 bg-[#8B5CF6]/15 px-2.5 py-1 text-[11px] font-bold text-[#7C3AED] hover:bg-[#8B5CF6] hover:text-white dark:text-[#C4B5FD]"
+                  >
+                    <UserPlus className="h-3 w-3" /> Add Friend
+                  </button>
                   <button
                     type="button"
                     onClick={() => setReportOpen((v) => !v)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-bold text-amber-300"
+                    className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-bold text-amber-600 dark:text-amber-300"
                   >
                     <Flag className="h-3 w-3" /> Report
                   </button>
                   <button
                     type="button"
                     onClick={() => void handleBlockOther()}
-                    className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/10 px-2.5 py-1 text-[11px] font-bold text-red-300"
+                    className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/10 px-2.5 py-1 text-[11px] font-bold text-red-500 dark:text-red-300"
                   >
                     <Ban className="h-3 w-3" /> Block
                   </button>
@@ -546,35 +575,77 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
               </span>
             </div>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {cosmetics.map((c) => (
-                <div
-                  key={c.id}
-                  className={`rounded-xl border p-3 transition ${
-                    c.unlocked
-                      ? 'border-emerald-500/40 bg-emerald-500/10'
-                      : 'border-[var(--pc-border)] bg-[var(--pc-bg)]/45 opacity-75'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-extrabold text-[var(--pc-text)]">
-                      {c.icon} {c.title}
-                    </span>
-                    <span
-                      className={`rounded-full px-2 py-0.5 text-[9px] font-extrabold uppercase ${
-                        c.unlocked
-                          ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
-                          : 'bg-[var(--pc-elevated)] text-[var(--pc-text-muted)]'
-                      }`}
-                    >
-                      {c.unlocked ? 'Unlocked' : c.progressText}
-                    </span>
+              {cosmetics.map((c) => {
+                const slot: CosmeticSlot =
+                  c.category === 'Pawn Trail'
+                    ? 'trail'
+                    : c.category === 'Wall Effect'
+                      ? 'wall'
+                      : c.category === 'Victory Aura'
+                        ? 'aura'
+                        : 'title';
+                const isEquipped =
+                  (slot === 'trail' && equippedTrail === c.id) ||
+                  (slot === 'wall' && equippedWallEffect === c.id) ||
+                  (slot === 'aura' && equippedVictoryAura === c.id) ||
+                  (slot === 'title' && equippedTitle === c.id);
+                return (
+                  <div
+                    key={c.id}
+                    className={`flex flex-col justify-between rounded-xl border p-3 transition ${
+                      isEquipped
+                        ? 'border-[#8B5CF6] bg-[#8B5CF6]/14 ring-1 ring-[#8B5CF6]/40'
+                        : c.unlocked
+                          ? 'border-emerald-500/40 bg-emerald-500/10'
+                          : 'border-[var(--pc-border)] bg-[var(--pc-bg)]/45 opacity-75'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-extrabold text-[var(--pc-text)]">
+                          {c.icon} {c.title}
+                        </span>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[9px] font-extrabold uppercase ${
+                            isEquipped
+                              ? 'bg-[#8B5CF6] text-white'
+                              : c.unlocked
+                                ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                                : 'bg-[var(--pc-elevated)] text-[var(--pc-text-muted)]'
+                          }`}
+                        >
+                          {isEquipped ? 'Equipped' : c.unlocked ? 'Unlocked' : c.progressText}
+                        </span>
+                      </div>
+                      <div className="mt-1 text-[10px] font-bold uppercase tracking-wider text-[#A78BFA]">
+                        {c.category}
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-[var(--pc-text-muted)]">{c.requirement}</p>
+                    </div>
+                    {c.unlocked && isOwnProfile && (
+                      <button
+                        type="button"
+                        data-testid={`equip-cosmetic-${c.id}`}
+                        onClick={() => {
+                          setEquippedCosmetic(slot, c.id);
+                          setActionMsg(
+                            isEquipped
+                              ? `Unequipped ${c.title}.`
+                              : `Equipped ${c.title} — live on your game board!`
+                          );
+                        }}
+                        className={`mt-2.5 w-full rounded-lg px-2.5 py-1.5 text-[11px] font-bold transition ${
+                          isEquipped
+                            ? 'border border-[#8B5CF6]/50 bg-[#8B5CF6]/20 text-[#7C3AED] dark:text-[#E9D5FF]'
+                            : 'bg-[#8B5CF6] text-white hover:bg-[#7C3AED]'
+                        }`}
+                      >
+                        {isEquipped ? '✓ Equipped (Tap to Remove)' : 'Equip on Board'}
+                      </button>
+                    )}
                   </div>
-                  <div className="mt-1 text-[10px] font-bold uppercase tracking-wider text-[#A78BFA]">
-                    {c.category}
-                  </div>
-                  <p className="mt-0.5 text-[11px] text-[var(--pc-text-muted)]">{c.requirement}</p>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 

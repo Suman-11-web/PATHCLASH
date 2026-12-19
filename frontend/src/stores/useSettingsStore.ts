@@ -31,6 +31,8 @@ export interface BoardVisualConfig {
   animationIntensity: AnimationIntensity;
 }
 
+export type CosmeticSlot = 'trail' | 'wall' | 'aura' | 'title';
+
 interface SettingsState extends BoardVisualConfig {
   uiTheme: UIThemeMode;
   soundEnabled: boolean;
@@ -39,6 +41,10 @@ interface SettingsState extends BoardVisualConfig {
   autoRotateLocal: boolean;
   showShortestPath: boolean;
   muteReactions: boolean;
+  equippedTrail: string | null;
+  equippedWallEffect: string | null;
+  equippedVictoryAura: string | null;
+  equippedTitle: string | null;
   setUITheme: (mode: UIThemeMode) => void;
   toggleUITheme: () => void;
   setBoardTheme: (id: BoardThemeId) => void;
@@ -54,6 +60,7 @@ interface SettingsState extends BoardVisualConfig {
   setAutoRotateLocal: (enabled: boolean) => void;
   setShowShortestPath: (enabled: boolean) => void;
   setMuteReactions: (muted: boolean) => void;
+  setEquippedCosmetic: (slot: CosmeticSlot, id: string | null) => void;
   applyVisualConfig: (cfg: Partial<BoardVisualConfig> & { soundPack?: SoundPackId }) => void;
 }
 
@@ -74,6 +81,10 @@ export const useSettingsStore = create<SettingsState>()(
       autoRotateLocal: false,
       showShortestPath: false,
       muteReactions: false,
+      equippedTrail: null,
+      equippedWallEffect: null,
+      equippedVictoryAura: null,
+      equippedTitle: null,
 
       setUITheme: (uiTheme) => set({ uiTheme }),
       toggleUITheme: () =>
@@ -99,6 +110,13 @@ export const useSettingsStore = create<SettingsState>()(
       setAutoRotateLocal: (autoRotateLocal) => set({ autoRotateLocal }),
       setShowShortestPath: (showShortestPath) => set({ showShortestPath }),
       setMuteReactions: (muteReactions) => set({ muteReactions }),
+      setEquippedCosmetic: (slot, id) =>
+        set((s) => {
+          if (slot === 'trail') return { equippedTrail: s.equippedTrail === id ? null : id };
+          if (slot === 'wall') return { equippedWallEffect: s.equippedWallEffect === id ? null : id };
+          if (slot === 'aura') return { equippedVictoryAura: s.equippedVictoryAura === id ? null : id };
+          return { equippedTitle: s.equippedTitle === id ? null : id };
+        }),
       applyVisualConfig: (cfg) => {
         if (cfg.soundPack) soundManager.setPack(cfg.soundPack);
         set((s) => ({

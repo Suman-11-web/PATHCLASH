@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  Download,
   Eye,
   EyeOff,
   Lock,
@@ -18,14 +19,18 @@ import {
   Swords,
   Trophy,
   Unlock,
+  Video,
 } from 'lucide-react';
 import { analyzeMatchReplay, type MatchAnalysisReport, type MoveQuality } from '../ai/analysis';
 import { GameBoard } from '../components/GameBoard';
 import { applyMove, getAllShortestDistances } from '../game-engine';
+import { detectOpening } from '../game-engine/openings';
 import type { GameState } from '../game-engine/types';
 import { api, type ReplayBundleDTO } from '../services/api';
 import { copyToClipboard } from '../services/debug';
 import { useAuthStore } from '../stores/useAuthStore';
+import { useSettingsStore } from '../stores/useSettingsStore';
+import { exportMatchPosterPng, exportReplayVideoWebm } from '../utils/matchExport';
 
 interface ReplayStudioPageProps {
   matchId: string | null;
@@ -60,6 +65,7 @@ export const ReplayStudioPage: React.FC<ReplayStudioPageProps> = ({
   onPlayFromPosition,
 }) => {
   const token = useAuthStore((s) => s.token);
+  const boardTheme = useSettingsStore((s) => s.boardTheme);
   const [replay, setReplay] = useState<ReplayBundleDTO | null>(localReplay);
   const [loading, setLoading] = useState(!localReplay && Boolean(matchId));
   const [error, setError] = useState<string | null>(null);
@@ -73,6 +79,9 @@ export const ReplayStudioPage: React.FC<ReplayStudioPageProps> = ({
   const [analysisRequested, setAnalysisRequested] = useState(autoAnalyze);
   const [copiedLink, setCopiedLink] = useState(false);
   const [togglingPrivacy, setTogglingPrivacy] = useState(false);
+  const [exportingVideo, setExportingVideo] = useState(false);
+  const [exportProgress, setExportProgress] = useState(0);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
 
   useEffect(() => {
     setShowAnalysis(autoAnalyze);
@@ -308,9 +317,53 @@ export const ReplayStudioPage: React.FC<ReplayStudioPageProps> = ({
 
   const stateList = isFourPlayer ? fourPlayerStates : analysis ? analysis.states : fallbackStates;
   const currentBoardState = stateList[Math.min(plyIndex, stateList.length - 1)];
+  const finalBoardState = stateList[stateList.length - 1] ?? currentBoardState;
+  const detectedOpening = finalBoardState ? detectOpening(finalBoardState) : null;
   const currentPlyAnalysis = !isFourPlayer && analysis && plyIndex > 0 ? analysis.plies[plyIndex - 1] : null;
   const fourPlayerDistances = isFourPlayer ? getAllShortestDistances(currentBoardState) : [];
   const fourSeatColors = ['#8B5CF6', '#22D3EE', '#F59E0B', '#F43F5E'];
+
+  const handleExportPoster = () => {
+    if (!finalBoardState) return;
+    exportMatchPosterPng({
+      state: finalBoardState,
+      modeLabel: `${replay.mode.toUpperCase()} · ${replay.board_size}×${replay.board_size}`,
+      headline:
+        replay.winner_seat !== null
+          ? `${replay.players[replay.winner_seat].display_name} Wins`
+          : 'Match Drawn',
+      reasonText: replay.win_reason ? replay.win_reason.replace('_', ' ') : 'Completed match',
+      players: replay.players.map((pl, idx) => ({
+        name: pl.display_name,
+        elo: pl.elo_rating,
+        avatarColor: fourSeatColors[idx] ?? pl.avatar_color,
+        accuracy: !isFourPlayer && analysis ? analysis.playerAccuracy[idx] : undefined,
+        isWinner: replay.winner_seat === idx,
+      })),
+      totalPlies: replay.total_plies,
+      openingName: detectedOpening?.name ?? null,
+      themeId: boardTheme,
+    });
+    setExportNotice('Match Poster PNG downloaded!');
+    window.setTimeout(() => setExportNotice(null), 2600);
+  };
+
+  const handleExportVideo = async () => {
+    if (exportingVideo || stateList.length === 0) return;
+    setExportingVideo(true);
+    setExportProgress(0);
+    setExportNotice(null);
+    const title = replay.players.map((p) => p.display_name).join(' vs ');
+    const res = await exportReplayVideoWebm({
+      states: stateList,
+      title,
+      themeId: boardTheme,
+      onProgress: setExportProgress,
+    });
+    setExportingVideo(false);
+    setExportNotice(res.ok ? 'Animated Replay Clip (.webm) exported!' : res.error || 'Export unavailable.');
+    window.setTimeout(() => setExportNotice(null), 3200);
+  };
 
   // Normalize eval into 5%..95% visual bar for P0 (Violet) vs P1 (Cyan)
   const rawEval = currentPlyAnalysis?.evalP0 ?? 0;
@@ -318,6 +371,11 @@ export const ReplayStudioPage: React.FC<ReplayStudioPageProps> = ({
 
   return (
     <div className="mx-auto w-full max-w-7xl px-4 py-5 pb-24 lg:py-7 lg:pb-8">
+      {exportNotice && (
+        <div className="mb-3 rounded-xl border border-[#22D3EE]/40 bg-[#22D3EE]/12 px-3.5 py-2 text-xs font-semibold text-[var(--pc-text)]">
+          {exportNotice}
+        </div>
+      )}
       {/* Header Bar */}
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
@@ -329,13 +387,23 @@ export const ReplayStudioPage: React.FC<ReplayStudioPageProps> = ({
             <ArrowLeft className="h-3.5 w-3.5" /> Back
           </button>
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-lg font-extrabold tracking-tight text-[var(--pc-text)]">
                 Replay Studio &amp; AI Analysis
               </h1>
               <span className="rounded-full bg-[#8B5CF6]/15 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-[#A78BFA]">
                 {replay.mode}
               </span>
+              {detectedOpening && (
+                <span
+                  data-testid="replay-opening-badge"
+                  title={detectedOpening.description}
+                  className="inline-flex items-center gap-1 rounded-full border border-[#22D3EE]/35 bg-[#22D3EE]/12 px-2.5 py-0.5 text-[11px] font-bold text-[#0E7490] dark:text-[#67E8F9]"
+                >
+                  <span className="rounded bg-[#22D3EE]/20 px-1 text-[9px] uppercase">{detectedOpening.badge}</span>
+                  <span>{detectedOpening.name}</span>
+                </span>
+              )}
             </div>
             <p className="text-xs text-[var(--pc-text-muted)]">
               {replay.board_size}×{replay.board_size} · {replay.total_plies} plies ·{' '}
@@ -373,6 +441,24 @@ export const ReplayStudioPage: React.FC<ReplayStudioPageProps> = ({
               {copiedLink ? 'Link Copied' : 'Share Replay'}
             </button>
           )}
+          <button
+            type="button"
+            data-testid="replay-export-poster-btn"
+            onClick={handleExportPoster}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/12 px-3 py-2 text-xs font-semibold text-amber-600 transition hover:bg-amber-500/20 dark:text-amber-300"
+          >
+            <Download className="h-3.5 w-3.5" /> Poster PNG
+          </button>
+          <button
+            type="button"
+            data-testid="replay-export-video-btn"
+            disabled={exportingVideo}
+            onClick={() => void handleExportVideo()}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#22D3EE]/35 bg-[#22D3EE]/12 px-3 py-2 text-xs font-semibold text-[#0E7490] transition hover:bg-[#22D3EE]/20 disabled:opacity-60 dark:text-[#67E8F9]"
+          >
+            <Video className="h-3.5 w-3.5" />
+            {exportingVideo ? `Exporting ${exportProgress}%…` : 'Export Clip (.webm)'}
+          </button>
           <button
             type="button"
             onClick={() => {
