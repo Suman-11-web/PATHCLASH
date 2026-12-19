@@ -1077,3 +1077,128 @@ class MatchReactView(APIView):
         profile = get_or_create_profile(request.user)
         item = record_match_reaction(str(match.id), seat, profile.display_name, emoji, label)
         return Response({"reaction": item, "reactions": get_match_reactions(str(match.id))})
+
+
+class BotMatchResultView(APIView):
+    """Records a completed Ranked PathBot Gauntlet match (wins++ / losses-- up to 1550 bot cap + Clash RP)."""
+
+    permission_classes = [IsAuthenticated]
+    throttle_scope = "moves"
+
+    def post(self, request):
+        import uuid as _uuid
+        from apps.accounts.achievements import evaluate_match_achievements
+        from apps.accounts.models import PlayerProfile, RatingHistory
+        from apps.accounts.ranking import (
+            BOT_ELO_CAP,
+            apply_promax_rating_update,
+            bot_opponent_rating,
+        )
+
+        profile_check = get_or_create_profile(request.user)
+        if profile_check.is_guest:
+            return Response(
+                {"error": "Sign in with a registered account to earn Ranked PathBot Gauntlet points."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        result = str(request.data.get("result", "")).strip().lower()
+        if result not in ("win", "loss", "draw"):
+            return Response({"error": "Invalid result. Must be win, loss, or draw."}, status=status.HTTP_400_BAD_REQUEST)
+
+        difficulty = str(request.data.get("difficulty", "medium")).strip().lower()
+        if difficulty not in ("beginner", "casual", "intermediate", "advanced", "expert", "easy", "medium", "hard"):
+            difficulty = "medium"
+        personality = str(request.data.get("personality", "balanced")).strip().lower()
+        if personality not in ("balanced", "sprinter", "architect", "tactician"):
+            personality = "balanced"
+
+        try:
+            ply = max(0, min(400, int(request.data.get("ply", 0))))
+            walls_remaining = max(0, min(16, int(request.data.get("walls_remaining", 0))))
+        except (TypeError, ValueError):
+            return Response({"error": "Invalid numeric match telemetry."}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Prevent instant-win farming while still deducting losses on early resigns
+        if result == "win" and ply < 6:
+            return Response(
+                {"error": "Match too short to qualify for ranked Gauntlet points."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        client_key = str(request.data.get("match_client_id", "")).strip()[:80]
+        if not client_key:
+            client_key = f"{request.user.id}-{timezone.now().timestamp()}"
+        deterministic_match_id = _uuid.uuid5(_uuid.NAMESPACE_URL, f"pathclash-bot:{request.user.id}:{client_key}")
+
+        def _commit_bot_result():
+            with transaction.atomic():
+                acquire_sqlite_write_lock()
+                prof = PlayerProfile.objects.select_for_update().get(user=request.user)
+
+                # Idempotency check
+                existing = RatingHistory.objects.filter(
+                    player=prof, match_id=deterministic_match_id
+                ).first()
+                if existing:
+                    return {
+                        "duplicate": True,
+                        "rating_change": {
+                            "rating_before": existing.rating_before,
+                            "rating_after": existing.rating_after,
+                            "delta": existing.delta,
+                            "rp_delta": existing.rp_delta,
+                            "mode": existing.mode,
+                            "breakdown": existing.breakdown_json or {},
+                        },
+                        "profile": serialize_profile(prof, include_private=True),
+                    }
+
+                # Daily anti-spam cap: max 20 rated bot games per 24h
+                day_ago = timezone.now() - timedelta(hours=24)
+                recent_bot_games = RatingHistory.objects.filter(
+                    player=prof, mode="bot_gauntlet", created_at__gte=day_ago
+                ).count()
+                allow_elo = recent_bot_games < 20
+
+                if result == "win":
+                    score = 1.0
+                    prof.wins += 1
+                elif result == "loss":
+                    score = 0.0
+                    prof.losses += 1
+                else:
+                    score = 0.5
+                    prof.draws += 1
+
+                opp_elo = bot_opponent_rating(difficulty, personality)
+                outcome = apply_promax_rating_update(
+                    prof,
+                    match_id=deterministic_match_id,
+                    opponent_rating=opp_elo,
+                    score=score,
+                    mode="bot_gauntlet",
+                    ply=ply,
+                    walls_remaining=walls_remaining,
+                    allow_elo_change=allow_elo,
+                    elo_ceiling=BOT_ELO_CAP,
+                )
+                prof.save()
+                evaluate_match_achievements(prof, "bot_gauntlet", result == "win")
+
+                return {
+                    "duplicate": False,
+                    "opponent_rating": opp_elo,
+                    "rating_change": {
+                        "rating_before": outcome.rating_before,
+                        "rating_after": outcome.rating_after,
+                        "delta": outcome.delta,
+                        "rp_delta": outcome.rp_delta,
+                        "mode": "bot_gauntlet",
+                        "breakdown": outcome.breakdown,
+                    },
+                    "profile": serialize_profile(prof, include_private=True),
+                }
+
+        payload = run_with_sqlite_retry(_commit_bot_result)
+        return Response(payload, status=status.HTTP_200_OK)

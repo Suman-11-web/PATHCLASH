@@ -1,6 +1,7 @@
 from django.urls import path
 from .views import (
     ActiveSessionView,
+    BotMatchResultView,
     LobbyStatsView,
     MatchDrawView,
     MatchMoveView,
@@ -23,6 +24,7 @@ from .views import (
 urlpatterns = [
     path("lobby/", LobbyStatsView.as_view(), name="lobby-stats"),
     path("active-session/", ActiveSessionView.as_view(), name="active-session"),
+    path("bot-match-result/", BotMatchResultView.as_view(), name="bot-match-result"),
     path("rooms/", RoomCreateView.as_view(), name="room-create"),
     path("rooms/<str:code>/", RoomDetailView.as_view(), name="room-detail"),
     path("rooms/<str:code>/join/", RoomJoinView.as_view(), name="room-join"),

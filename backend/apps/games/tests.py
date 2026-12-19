@@ -177,15 +177,18 @@ class PathClashMultiplayerAPITest(TestCase):
 
         p1 = PlayerProfile.objects.get(user__username="ranked_alpha")
         p2 = PlayerProfile.objects.get(user__username="ranked_beta")
-        self.assertEqual(p1.elo_rating, 1216)
-        self.assertEqual(p2.elo_rating, 1184)
+        # Placement K=64 (+32 base) + Daily First-Win (+5) = 1237; loser loses -32 = 1168
+        self.assertEqual(p1.elo_rating, 1237)
+        self.assertEqual(p2.elo_rating, 1168)
+        self.assertGreater(p1.clash_rp, 0)
+        self.assertGreater(p2.clash_rp, 0)
         self.assertEqual(RatingHistory.objects.filter(match_id=match_id).count(), 2)
 
         # Calling Elo processor again must be strictly idempotent
         match = GameMatch.objects.get(id=match_id)
         process_elo_and_stats(match)
         p1.refresh_from_db()
-        self.assertEqual(p1.elo_rating, 1216)
+        self.assertEqual(p1.elo_rating, 1237)
 
     def test_server_clock_timeout_and_online_counts(self) -> None:
         self._register(self.client_a, "clock_one")
@@ -983,6 +986,115 @@ class FriendsAndDirectChallengeTest(TestCase):
         self.assertEqual(ch_acc.data["match"]["status"], "playing")
         self.assertEqual(ch_acc.data["match"]["time_control_sec"], 180)
         self.assertEqual(ch_acc.data["match"]["increment_sec"], 2)
+
+
+class ProMaxRankedSystemTest(TestCase):
+    """Tests for Pro-Max ELO, Placement Calibration, Demotion Shield, Bot Gauntlet, Streaks, Clash RP & Leaderboard telemetry."""
+
+    def _register(self, username: str) -> tuple[APIClient, dict]:
+        client = APIClient()
+        res = client.post(
+            "/api/auth/register/",
+            {
+                "username": username,
+                "email": f"{username}@example.com",
+                "password": "StrongPass123!",
+                "display_name": username,
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, 201, res.data)
+        client.credentials(HTTP_AUTHORIZATION=f"Token {res.data['token']}")
+        return client, res.data["profile"]
+
+    def test_bot_gauntlet_win_loss_streak_shield_cap_and_leaderboard_telemetry(self) -> None:
+        c, prof = self._register("gauntlet_hero")
+        self.assertEqual(prof["elo_rating"], 1200)
+
+        # 1. Win #1 vs Hard Tactician (1650) -> placement K=64 + upset + dominant + daily boost
+        w1 = c.post(
+            "/api/games/bot-match-result/",
+            {
+                "match_client_id": "bot-m1",
+                "difficulty": "hard",
+                "personality": "tactician",
+                "result": "win",
+                "ply": 18,
+                "walls_remaining": 5,
+            },
+            format="json",
+        )
+        self.assertEqual(w1.status_code, 200, w1.data)
+        rc1 = w1.data["rating_change"]
+        self.assertGreater(rc1["delta"], 0)
+        self.assertGreater(rc1["rp_delta"], 0)
+        self.assertTrue(rc1["breakdown"]["is_placement"])
+        self.assertEqual(rc1["breakdown"]["daily_bonus"], 5)
+        self.assertGreater(rc1["breakdown"]["dominant_bonus"], 0)
+
+        # Duplicate submission with same match_client_id is strictly idempotent
+        w1_dup = c.post(
+            "/api/games/bot-match-result/",
+            {"match_client_id": "bot-m1", "difficulty": "hard", "personality": "tactician", "result": "win", "ply": 18, "walls_remaining": 5},
+            format="json",
+        )
+        self.assertTrue(w1_dup.data["duplicate"])
+        self.assertEqual(w1_dup.data["profile"]["elo_rating"], w1.data["profile"]["elo_rating"])
+
+        # 2. Loss deducts ELO fairly (--)
+        before_loss = w1.data["profile"]["elo_rating"]
+        l1 = c.post(
+            "/api/games/bot-match-result/",
+            {"match_client_id": "bot-loss-1", "difficulty": "medium", "personality": "balanced", "result": "loss", "ply": 14, "walls_remaining": 2},
+            format="json",
+        )
+        self.assertEqual(l1.status_code, 200)
+        self.assertLess(l1.data["rating_change"]["delta"], 0)
+        self.assertLess(l1.data["profile"]["elo_rating"], before_loss)
+
+        # 3. Demotion Shield protects Gold floor (1300) when player promotes to Gold then loses
+        p_obj = PlayerProfile.objects.get(user__username="gauntlet_hero")
+        p_obj.elo_rating = 1305
+        p_obj.demotion_shield_games = 2
+        p_obj.save(update_fields=["elo_rating", "demotion_shield_games"])
+        l_shield = c.post(
+            "/api/games/bot-match-result/",
+            {"match_client_id": "bot-shield-1", "difficulty": "easy", "personality": "balanced", "result": "loss", "ply": 12, "walls_remaining": 0},
+            format="json",
+        )
+        self.assertEqual(l_shield.status_code, 200)
+        self.assertTrue(l_shield.data["rating_change"]["breakdown"]["shield_saved"])
+        self.assertEqual(l_shield.data["profile"]["elo_rating"], 1300)
+        self.assertEqual(l_shield.data["profile"]["demotion_shield_games"], 1)
+
+        # 4. Bot Gauntlet ELO ceiling caps wins at 1550 while still awarding Clash RP
+        p_obj.refresh_from_db()
+        p_obj.elo_rating = 1545
+        p_obj.save(update_fields=["elo_rating"])
+        w_cap = c.post(
+            "/api/games/bot-match-result/",
+            {"match_client_id": "bot-cap-1", "difficulty": "hard", "personality": "tactician", "result": "win", "ply": 20, "walls_remaining": 4},
+            format="json",
+        )
+        self.assertEqual(w_cap.status_code, 200)
+        self.assertEqual(w_cap.data["profile"]["elo_rating"], 1550)
+        self.assertTrue(w_cap.data["rating_change"]["breakdown"]["bot_capped"])
+        self.assertGreater(w_cap.data["rating_change"]["rp_delta"], 0)
+
+        # 5. Leaderboard returns Pro-Max telemetry + `me` sticky rank summary across modes
+        lb = c.get("/api/auth/leaderboard/?period=global&mode=all")
+        self.assertEqual(lb.status_code, 200)
+        self.assertIsNotNone(lb.data["me"])
+        self.assertEqual(lb.data["me"]["rank"], 1)
+        self.assertEqual(lb.data["me"]["next_division"], "Diamond")
+        self.assertEqual(lb.data["me"]["pts_to_next"], 150)
+        self.assertGreater(lb.data["me"]["clash_rp"], 0)
+        self.assertGreater(len(lb.data["me"]["recent_form"]), 0)
+
+        lb_bot = c.get("/api/auth/leaderboard/?period=weekly&mode=bot_gauntlet")
+        self.assertEqual(lb_bot.status_code, 200)
+        self.assertEqual(len(lb_bot.data["players"]), 1)
+        self.assertGreater(lb_bot.data["players"][0]["period_rp"], 0)
 
 
 

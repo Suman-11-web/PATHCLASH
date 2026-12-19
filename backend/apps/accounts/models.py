@@ -35,6 +35,14 @@ class PlayerProfile(models.Model):
     avatar_color = models.CharField(max_length=16, default="#8B5CF6")
     elo_rating = models.IntegerField(default=1200, db_index=True)
     peak_rating = models.IntegerField(default=1200)
+    clash_rp = models.PositiveIntegerField(default=0, db_index=True)
+    current_streak = models.IntegerField(default=0)
+    best_win_streak = models.PositiveIntegerField(default=0)
+    rated_games_played = models.PositiveIntegerField(default=0)
+    demotion_shield_games = models.PositiveSmallIntegerField(default=0)
+    last_daily_win_date = models.DateField(null=True, blank=True)
+    recent_form = models.JSONField(default=list, blank=True)
+    previous_rank = models.PositiveIntegerField(null=True, blank=True)
     wins = models.PositiveIntegerField(default=0)
     losses = models.PositiveIntegerField(default=0)
     draws = models.PositiveIntegerField(default=0)
@@ -51,6 +59,7 @@ class PlayerProfile(models.Model):
     class Meta:
         indexes = [
             models.Index(fields=["-elo_rating", "is_guest"]),
+            models.Index(fields=["-clash_rp", "is_guest"]),
             models.Index(fields=["last_seen"]),
         ]
 
@@ -77,9 +86,12 @@ class RatingHistory(models.Model):
         related_name="rating_history",
     )
     match_id = models.UUIDField(db_index=True)
+    mode = models.CharField(max_length=24, default="ranked", db_index=True)
     rating_before = models.IntegerField()
     rating_after = models.IntegerField()
     delta = models.IntegerField()
+    rp_delta = models.IntegerField(default=0)
+    breakdown_json = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

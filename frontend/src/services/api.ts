@@ -23,6 +23,12 @@ export interface PlayerProfileDTO {
   avatar_color: string;
   elo_rating: number;
   peak_rating: number;
+  clash_rp?: number;
+  current_streak?: number;
+  best_win_streak?: number;
+  rated_games_played?: number;
+  demotion_shield_games?: number;
+  recent_form?: Array<'W' | 'L' | 'D'>;
   division?: DivisionDTO;
   wins: number;
   losses: number;
@@ -37,8 +43,19 @@ export interface PlayerProfileDTO {
 
 export interface LeaderboardEntryDTO extends PlayerProfileDTO {
   rank: number;
+  rank_delta?: number;
   period_delta?: number;
+  period_rp?: number;
   period_games?: number;
+  puzzle_rating?: number;
+  puzzles_solved?: number;
+}
+
+export interface LeaderboardMeDTO extends LeaderboardEntryDTO {
+  placement_remaining: number;
+  next_division: string | null;
+  pts_to_next: number;
+  progress_pct: number;
 }
 
 export interface AchievementDTO {
@@ -206,10 +223,32 @@ export interface TournamentContextDTO {
   champion_name: string | null;
 }
 
+export interface RatingBreakdownDTO {
+  mode?: string;
+  mode_weight?: number;
+  k_factor?: number;
+  is_placement?: boolean;
+  placement_game?: number | null;
+  base_delta?: number;
+  upset_bonus?: number;
+  streak_bonus?: number;
+  dominant_bonus?: number;
+  daily_bonus?: number;
+  shield_saved?: boolean;
+  shield_remaining?: number;
+  promoted?: boolean;
+  bot_capped?: boolean;
+  rp_delta?: number;
+  note?: string;
+}
+
 export interface RatingChangeDTO {
   rating_before: number;
   rating_after: number;
   delta: number;
+  rp_delta?: number;
+  mode?: string;
+  breakdown?: RatingBreakdownDTO;
 }
 
 export interface UnlockedAchievementDTO {
@@ -658,11 +697,41 @@ export const api = {
       { method: 'POST', token, body: { action } }
     ),
 
-  leaderboard: (period: 'global' | 'seasonal' | 'weekly' | 'monthly' = 'global', q = '') => {
-    const params = new URLSearchParams({ period });
+  leaderboard: (
+    period: 'global' | 'seasonal' | 'weekly' | 'monthly' = 'global',
+    q = '',
+    mode: 'all' | 'ranked' | 'bot_gauntlet' | 'puzzles' = 'all',
+    token?: string | null
+  ) => {
+    const params = new URLSearchParams({ period, mode });
     if (q.trim()) params.set('q', q.trim());
-    return request<{ period: string; season?: { code: string; name: string } | null; players: LeaderboardEntryDTO[] }>(`/auth/leaderboard/?${params.toString()}`);
+    return request<{
+      period: string;
+      mode?: string;
+      season?: { code: string; name: string } | null;
+      players: LeaderboardEntryDTO[];
+      me?: LeaderboardMeDTO | null;
+    }>(`/auth/leaderboard/?${params.toString()}`, { token });
   },
+
+  submitBotMatchResult: (
+    payload: {
+      match_client_id: string;
+      difficulty: string;
+      personality?: string;
+      result: 'win' | 'loss' | 'draw';
+      ply: number;
+      walls_remaining: number;
+      board_size?: number;
+    },
+    token: string
+  ) =>
+    request<{
+      duplicate?: boolean;
+      opponent_rating?: number;
+      rating_change: RatingChangeDTO;
+      profile: PlayerProfileDTO;
+    }>('/games/bot-match-result/', { method: 'POST', token, body: payload }),
 
   playerProfile: (username: string, opts?: { mode?: string; result?: string; token?: string | null }) => {
     const params = new URLSearchParams();

@@ -61,6 +61,12 @@ def serialize_profile(profile: PlayerProfile, *, include_private: bool = False) 
         "avatar_color": profile.avatar_color,
         "elo_rating": profile.elo_rating,
         "peak_rating": profile.peak_rating,
+        "clash_rp": profile.clash_rp,
+        "current_streak": profile.current_streak,
+        "best_win_streak": profile.best_win_streak,
+        "rated_games_played": profile.rated_games_played,
+        "demotion_shield_games": profile.demotion_shield_games,
+        "recent_form": list(profile.recent_form or []),
         "division": get_rating_division(profile.elo_rating),
         "wins": profile.wins,
         "losses": profile.losses,
@@ -832,16 +838,40 @@ class PlayerPublicProfileView(APIView):
         )
 
 
+def _next_division_progress(elo: int) -> dict:
+    tiers = [
+        (0, 1100, "Bronze", "Silver"),
+        (1100, 1300, "Silver", "Gold"),
+        (1300, 1500, "Gold", "Platinum"),
+        (1500, 1700, "Platinum", "Diamond"),
+        (1700, 1900, "Diamond", "Grandmaster"),
+    ]
+    for floor, ceil, _cur, nxt in tiers:
+        if elo < ceil:
+            span = max(1, ceil - floor)
+            pct = max(0, min(100, round(((elo - floor) / span) * 100)))
+            return {
+                "next_division": nxt,
+                "pts_to_next": ceil - elo,
+                "progress_pct": pct,
+            }
+    return {"next_division": None, "pts_to_next": 0, "progress_pct": 100}
+
+
 class LeaderboardView(APIView):
-    """Real database-driven global, seasonal, weekly, and monthly rankings with search & divisions."""
+    """Pro-Max database-driven global, seasonal, weekly, and monthly rankings with mode filters, Clash RP & live telemetry."""
 
     throttle_scope = "poll"
 
     def get(self, request):
+        from apps.puzzles.models import PlayerPuzzleStats
+
         period = request.query_params.get("period", "global").strip().lower()
+        mode_filter = request.query_params.get("mode", "all").strip().lower()
         query = request.query_params.get("q", "").strip()
 
-        qs = PlayerProfile.objects.filter(is_guest=False, is_suspended=False).select_related("user")
+        base_qs = PlayerProfile.objects.filter(is_guest=False, is_suspended=False).select_related("user")
+        qs = base_qs
         if query:
             qs = qs.filter(Q(user__username__icontains=query) | Q(display_name__icontains=query))
 
@@ -850,43 +880,112 @@ class LeaderboardView(APIView):
             {"code": active_season.code, "name": active_season.name} if active_season else None
         )
 
-        if period in ("weekly", "monthly", "seasonal"):
-            if period == "seasonal" and active_season:
-                cutoff = active_season.starts_at
-            else:
-                days = 7 if period == "weekly" else 30
-                cutoff = timezone.now() - timedelta(days=days)
+        # Preload puzzle stats map for telemetry & puzzles mode
+        puzzle_map = {
+            ps.user_id: {"puzzle_rating": ps.puzzle_rating, "puzzles_solved": ps.solved_count}
+            for ps in PlayerPuzzleStats.objects.all()
+        }
 
-            qs = (
-                qs.annotate(
-                    period_delta=Sum(
-                        "rating_history__delta",
-                        filter=Q(rating_history__created_at__gte=cutoff),
-                    ),
-                    period_games=Count(
-                        "rating_history",
-                        filter=Q(rating_history__created_at__gte=cutoff),
-                    ),
-                )
-                .filter(period_games__gt=0)
-                .order_by("-period_delta", "-elo_rating")[:50]
+        if mode_filter == "puzzles":
+            all_profiles = list(qs)
+            all_profiles.sort(
+                key=lambda p: (
+                    puzzle_map.get(p.user_id, {}).get("puzzle_rating", 1200),
+                    puzzle_map.get(p.user_id, {}).get("puzzles_solved", 0),
+                    p.clash_rp,
+                ),
+                reverse=True,
             )
             players = []
-            for idx, p in enumerate(qs, start=1):
+            for idx, p in enumerate(all_profiles[:50], start=1):
                 row = serialize_profile(p)
+                pinfo = puzzle_map.get(p.user_id, {"puzzle_rating": 1200, "puzzles_solved": 0})
                 row["rank"] = idx
+                row["rank_delta"] = 0
+                row["puzzle_rating"] = pinfo["puzzle_rating"]
+                row["puzzles_solved"] = pinfo["puzzles_solved"]
+                players.append(row)
+        elif period in ("weekly", "monthly", "seasonal") or mode_filter in ("ranked", "bot_gauntlet"):
+            rh_filter = Q()
+            if period in ("weekly", "monthly", "seasonal"):
+                if period == "seasonal" and active_season:
+                    cutoff = active_season.starts_at
+                else:
+                    days = 7 if period == "weekly" else 30
+                    cutoff = timezone.now() - timedelta(days=days)
+                rh_filter &= Q(rating_history__created_at__gte=cutoff)
+            if mode_filter == "ranked":
+                rh_filter &= Q(rating_history__mode__in=("ranked", "tournament"))
+            elif mode_filter == "bot_gauntlet":
+                rh_filter &= Q(rating_history__mode="bot_gauntlet")
+
+            annotated = qs.annotate(
+                period_delta=Sum("rating_history__delta", filter=rh_filter),
+                period_rp=Sum("rating_history__rp_delta", filter=rh_filter),
+                period_games=Count("rating_history", filter=rh_filter),
+            )
+            if period in ("weekly", "monthly", "seasonal"):
+                annotated = annotated.filter(period_games__gt=0).order_by(
+                    "-period_rp", "-period_delta", "-elo_rating"
+                )[:50]
+            else:
+                annotated = annotated.filter(period_games__gt=0).order_by(
+                    "-elo_rating", "-period_delta", "-clash_rp"
+                )[:50]
+
+            players = []
+            for idx, p in enumerate(annotated, start=1):
+                row = serialize_profile(p)
+                pinfo = puzzle_map.get(p.user_id, {"puzzle_rating": 1200, "puzzles_solved": 0})
+                row["rank"] = idx
+                row["rank_delta"] = (p.previous_rank - idx) if p.previous_rank else 0
                 row["period_delta"] = p.period_delta or 0
+                row["period_rp"] = p.period_rp or 0
                 row["period_games"] = p.period_games or 0
+                row["puzzle_rating"] = pinfo["puzzle_rating"]
+                row["puzzles_solved"] = pinfo["puzzles_solved"]
                 players.append(row)
         else:
-            qs = qs.order_by("-elo_rating", "-wins")[:50]
+            ranked_list = list(qs.order_by("-elo_rating", "-clash_rp", "-wins")[:50])
             players = []
-            for idx, p in enumerate(qs, start=1):
+            for idx, p in enumerate(ranked_list, start=1):
                 row = serialize_profile(p)
+                pinfo = puzzle_map.get(p.user_id, {"puzzle_rating": 1200, "puzzles_solved": 0})
                 row["rank"] = idx
+                row["rank_delta"] = (p.previous_rank - idx) if p.previous_rank else 0
+                row["puzzle_rating"] = pinfo["puzzle_rating"]
+                row["puzzles_solved"] = pinfo["puzzles_solved"]
                 players.append(row)
 
-        return Response({"period": period, "season": season_info, "players": players})
+        # Authenticated player's live rank summary for the sticky Your Rank bar
+        me_summary = None
+        if request.user.is_authenticated:
+            me_prof = get_or_create_profile(request.user)
+            if not me_prof.is_guest:
+                higher_count = base_qs.filter(
+                    Q(elo_rating__gt=me_prof.elo_rating)
+                    | Q(elo_rating=me_prof.elo_rating, clash_rp__gt=me_prof.clash_rp)
+                    | Q(elo_rating=me_prof.elo_rating, clash_rp=me_prof.clash_rp, wins__gt=me_prof.wins)
+                ).count()
+                my_rank = higher_count + 1
+                prog = _next_division_progress(me_prof.elo_rating)
+                me_summary = {
+                    **serialize_profile(me_prof),
+                    "rank": my_rank,
+                    "rank_delta": (me_prof.previous_rank - my_rank) if me_prof.previous_rank else 0,
+                    "placement_remaining": max(0, 5 - me_prof.rated_games_played),
+                    **prog,
+                }
+
+        return Response(
+            {
+                "period": period,
+                "mode": mode_filter,
+                "season": season_info,
+                "players": players,
+                "me": me_summary,
+            }
+        )
 
 
 def count_online_players() -> int:

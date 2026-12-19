@@ -246,6 +246,9 @@ class PuzzleAttemptView(APIView):
                     stats.save()
 
                     profile = get_or_create_profile(request.user)
+                    if not was_already_solved and not profile.is_guest:
+                        profile.clash_rp += 25 if is_daily else 15
+                        profile.save(update_fields=["clash_rp"])
                     award_achievement(profile, "first_puzzle")
                     if stats.daily_streak >= 3:
                         award_achievement(profile, "puzzle_streak_3")

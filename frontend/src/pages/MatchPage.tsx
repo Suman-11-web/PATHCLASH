@@ -30,7 +30,8 @@ import { MatchResultModal, type MatchResultParticipant } from '../components/Mat
 import { PlayerCard } from '../components/PlayerCard';
 import { soundManager } from '../services/sound';
 import { useInventoryWallDrag } from '../hooks/useInventoryWallDrag';
-import type { PlayerProfileDTO, ReplayBundleDTO } from '../services/api';
+import { api, type PlayerProfileDTO, type RatingChangeDTO, type ReplayBundleDTO } from '../services/api';
+import { useAuthStore } from '../stores/useAuthStore';
 import { useGameStore } from '../stores/useGameStore';
 import { PAWN_COLOR_PRESETS, useSettingsStore } from '../stores/useSettingsStore';
 import { BOARD_THEMES } from '../themes/boardThemes';
@@ -85,6 +86,11 @@ export const MatchPage: React.FC<MatchPageProps> = ({
   const [resultModalOpen, setResultModalOpen] = useState(false);
   const [resultPlayCelebration, setResultPlayCelebration] = useState(false);
   const autoOpenedFinishRef = useRef<string | null>(null);
+  const botSubmittedRef = useRef<string | null>(null);
+  const [botRatingChanges, setBotRatingChanges] = useState<Record<string, RatingChangeDTO> | null>(null);
+  const authToken = useAuthStore((s) => s.token);
+  const authProfile = useAuthStore((s) => s.profile);
+  const refreshProfile = useAuthStore((s) => s.refreshProfile);
   const [localReactions, setLocalReactions] = useState<AmbientReactionEvent[]>([]);
   const lastTickSecRef = useRef<number | null>(null);
 
@@ -227,10 +233,12 @@ export const MatchPage: React.FC<MatchPageProps> = ({
   const finishKey = `${startedAtMs}:${finishedAtMs ?? ''}`;
 
   // Automatically open MatchResultModal strictly once per completed local match
+  // and submit Ranked PathBot Gauntlet results to the backend for registered players
   useEffect(() => {
     if (!isFinished) {
       setResultModalOpen(false);
       setResultPlayCelebration(false);
+      setBotRatingChanges(null);
       return;
     }
     if (autoOpenedFinishRef.current !== finishKey) {
@@ -238,7 +246,52 @@ export const MatchPage: React.FC<MatchPageProps> = ({
       setResultPlayCelebration(true);
       setResultModalOpen(true);
     }
-  }, [isFinished, finishKey]);
+    if (
+      setup.mode === 'computer' &&
+      authToken &&
+      authProfile &&
+      !authProfile.is_guest &&
+      botSubmittedRef.current !== finishKey
+    ) {
+      botSubmittedRef.current = finishKey;
+      const outcome: 'win' | 'loss' | 'draw' =
+        game.winnerId === 0 ? 'win' : game.winnerId === 1 ? 'loss' : 'draw';
+      const wallsRem = game.players[0]?.wallsRemaining ?? 0;
+      api
+        .submitBotMatchResult(
+          {
+            match_client_id: `bot-${finishKey}`,
+            difficulty: setup.aiDifficulty,
+            personality: setup.aiPersonality ?? 'balanced',
+            result: outcome,
+            ply: game.ply,
+            walls_remaining: wallsRem,
+            board_size: setup.boardSize,
+          },
+          authToken
+        )
+        .then((res) => {
+          setBotRatingChanges({ '0': res.rating_change });
+          void refreshProfile();
+        })
+        .catch(() => {
+          // Offline or below minimum ply — stay non-blocking
+        });
+    }
+  }, [
+    isFinished,
+    finishKey,
+    setup.mode,
+    setup.aiDifficulty,
+    setup.aiPersonality,
+    setup.boardSize,
+    authToken,
+    authProfile,
+    game.winnerId,
+    game.ply,
+    game.players,
+    refreshProfile,
+  ]);
 
   const buildLocalReplayBundle = useCallback((): ReplayBundleDTO => {
     const initialState = createInitialState({
@@ -989,6 +1042,7 @@ export const MatchPage: React.FC<MatchPageProps> = ({
         winReason={game.winReason ?? null}
         finalGameState={game}
         openingName={detectedOpening?.name ?? null}
+        ratingChanges={botRatingChanges}
         viewerSeat={setup.mode === 'computer' ? 0 : null}
         isLocalPassAndPlay={setup.mode === 'local'}
         isFourPlayer={isFourPlayer}

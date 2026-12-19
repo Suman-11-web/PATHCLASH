@@ -574,36 +574,122 @@ export const MatchResultModal: React.FC<MatchResultModalProps> = ({
                 )}
               </div>
 
-              {/* Ranked Elo Change Banner (Rated matches ONLY) */}
-              {viewerRatingChange && (
-                <div
-                  data-testid="elo-change-banner"
-                  className="mt-3.5 flex items-center justify-between rounded-xl border border-slate-800 bg-[#0F172A] px-4 py-2.5"
-                >
-                  <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
-                    <Sparkles className="h-4 w-4 text-violet-400" />
-                    Ranked Rating
+              {/* Pro-Max Animated Elo & Clash RP Breakdown Banner */}
+              {viewerRatingChange && (() => {
+                const bd = viewerRatingChange.breakdown ?? {};
+                const after = viewerRatingChange.rating_after;
+                const tiers = [
+                  { floor: 0, ceil: 1100, label: 'Bronze', next: 'Silver' },
+                  { floor: 1100, ceil: 1300, label: 'Silver', next: 'Gold' },
+                  { floor: 1300, ceil: 1500, label: 'Gold', next: 'Platinum' },
+                  { floor: 1500, ceil: 1700, label: 'Platinum', next: 'Diamond' },
+                  { floor: 1700, ceil: 1900, label: 'Diamond', next: 'Grandmaster' },
+                ];
+                const curTier = tiers.find((t) => after < t.ceil) ?? { floor: 1900, ceil: 2400, label: 'Grandmaster', next: null };
+                const pct = curTier.next
+                  ? Math.max(2, Math.min(100, Math.round(((after - curTier.floor) / (curTier.ceil - curTier.floor)) * 100)))
+                  : 100;
+                const ptsLeft = curTier.next ? Math.max(0, curTier.ceil - after) : 0;
+                const rpGain = viewerRatingChange.rp_delta ?? bd.rp_delta ?? 0;
+
+                const chips: Array<{ label: string; cls: string }> = [];
+                if (bd.is_placement) {
+                  chips.push({
+                    label: `Placement ${bd.placement_game ?? ''}/5 (K=${bd.k_factor ?? 64})`,
+                    cls: 'border-violet-500/40 bg-violet-500/15 text-violet-200',
+                  });
+                }
+                if (typeof bd.base_delta === 'number' && bd.base_delta !== 0) {
+                  chips.push({
+                    label: `Base ${bd.base_delta > 0 ? `+${bd.base_delta}` : bd.base_delta}`,
+                    cls: bd.base_delta > 0 ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-200' : 'border-rose-500/35 bg-rose-500/12 text-rose-200',
+                  });
+                }
+                if (bd.upset_bonus && bd.upset_bonus > 0) {
+                  chips.push({ label: `⚔️ Upset +${bd.upset_bonus}`, cls: 'border-cyan-500/35 bg-cyan-500/12 text-cyan-200' });
+                }
+                if (bd.streak_bonus && bd.streak_bonus > 0) {
+                  chips.push({ label: `🔥 Streak +${bd.streak_bonus}`, cls: 'border-amber-500/40 bg-amber-500/15 text-amber-200' });
+                }
+                if (bd.dominant_bonus && bd.dominant_bonus > 0) {
+                  chips.push({ label: `⚡ Dominant +${bd.dominant_bonus}`, cls: 'border-sky-500/35 bg-sky-500/12 text-sky-200' });
+                }
+                if (bd.daily_bonus && bd.daily_bonus > 0) {
+                  chips.push({ label: `☀️ Daily +${bd.daily_bonus}`, cls: 'border-yellow-500/40 bg-yellow-500/15 text-yellow-200' });
+                }
+                if (bd.shield_saved) {
+                  chips.push({ label: `🛡️ Demotion Shield Saved (${bd.shield_remaining ?? 0} left)`, cls: 'border-indigo-400/40 bg-indigo-500/20 text-indigo-200' });
+                }
+                if (bd.bot_capped) {
+                  chips.push({ label: 'Bot Cap 1550 · Play PvP for Diamond', cls: 'border-slate-500/40 bg-slate-700/40 text-slate-200' });
+                }
+                if (rpGain > 0) {
+                  chips.push({ label: `+${rpGain} Clash RP`, cls: 'border-fuchsia-500/40 bg-fuchsia-500/15 text-fuchsia-200' });
+                }
+
+                return (
+                  <div
+                    data-testid="elo-change-banner"
+                    className="mt-3.5 space-y-2.5 rounded-xl border border-violet-500/30 bg-[#0F172A] px-4 py-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-300">
+                        <Sparkles className="h-4 w-4 text-violet-400" />
+                        <span>{bd.promoted ? `Promoted to ${curTier.label}!` : 'Ranked Rating'}</span>
+                      </div>
+                      <div className="flex items-center gap-2 font-mono text-sm">
+                        <span className="text-slate-400">{viewerRatingChange.rating_before}</span>
+                        <span className="text-slate-600">→</span>
+                        <span className="font-bold text-white">{after}</span>
+                        <span
+                          className={`rounded-md px-2 py-0.5 text-xs font-extrabold ${
+                            viewerRatingChange.delta > 0
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : viewerRatingChange.delta < 0
+                                ? 'bg-rose-500/20 text-rose-300'
+                                : 'bg-slate-700/60 text-slate-300'
+                          }`}
+                        >
+                          {viewerRatingChange.delta > 0
+                            ? `+${viewerRatingChange.delta}`
+                            : viewerRatingChange.delta}
+                        </span>
+                      </div>
+                    </div>
+
+                    {chips.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {chips.map((c) => (
+                          <span
+                            key={c.label}
+                            className={`rounded-md border px-2 py-0.5 text-[10px] font-bold ${c.cls}`}
+                          >
+                            {c.label}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Animated Division Progress Bar */}
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[10px] font-semibold text-slate-400">
+                        <span>{curTier.label}</span>
+                        <span>
+                          {curTier.next ? `${ptsLeft} pts to ${curTier.next}` : 'Peak Division'}
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                        <motion.div
+                          initial={noMotion ? { width: `${pct}%` } : { width: '0%' }}
+                          animate={{ width: `${pct}%` }}
+                          transition={{ duration: 0.7, ease: 'easeOut' }}
+                          className="h-full rounded-full bg-gradient-to-r from-[#8B5CF6] via-[#22D3EE] to-emerald-400"
+                        />
+                      </div>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2 font-mono text-sm">
-                    <span className="text-slate-400">{viewerRatingChange.rating_before}</span>
-                    <span className="text-slate-600">→</span>
-                    <span className="font-bold text-white">{viewerRatingChange.rating_after}</span>
-                    <span
-                      className={`rounded-md px-2 py-0.5 text-xs font-bold ${
-                        viewerRatingChange.delta > 0
-                          ? 'bg-emerald-500/15 text-emerald-300'
-                          : viewerRatingChange.delta < 0
-                            ? 'bg-rose-500/15 text-rose-300'
-                            : 'bg-slate-700/60 text-slate-300'
-                      }`}
-                    >
-                      {viewerRatingChange.delta > 0
-                        ? `+${viewerRatingChange.delta}`
-                        : viewerRatingChange.delta}
-                    </span>
-                  </div>
-                </div>
-              )}
+                );
+              })()}
 
               {/* Newly Unlocked Achievements (Real server unlocks ONLY) */}
               {unlockedAchievements.length > 0 && (

@@ -286,12 +286,17 @@ def _notify_tournament_if_linked(match: GameMatch) -> None:
 
 
 def process_elo_and_stats(match: GameMatch) -> None:
-    """Idempotently updates W/L/D stats, Elo ratings (ranked 1v1 only), and tournament brackets."""
+    """Idempotently updates W/L/D stats, Pro-Max ELO + Clash RP across ALL modes, and tournament brackets."""
     if match.status != "finished" or match.rating_processed:
         return
 
+    from apps.accounts.ranking import apply_promax_rating_update
+
     players = match.get_players()
     profiles = [PlayerProfile.objects.select_for_update().get(user=u) for u in players]
+    state_players = match.state_json.get("players", [])
+    ply = int(match.state_json.get("ply", 0) or 0)
+    now = timezone.now()
 
     if match.player_count == 2:
         p1_profile, p2_profile = profiles[0], profiles[1]
@@ -308,37 +313,89 @@ def process_elo_and_stats(match: GameMatch) -> None:
             p1_profile.draws += 1
             p2_profile.draws += 1
 
-        if match.mode == "ranked" and not p1_profile.is_guest and not p2_profile.is_guest:
-            k_factor = 32
-            r1, r2 = p1_profile.elo_rating, p2_profile.elo_rating
-            e1 = 1.0 / (1.0 + 10 ** ((r2 - r1) / 400.0))
-            e2 = 1.0 - e1
-            new_r1 = max(100, round(r1 + k_factor * (s1 - e1)))
-            new_r2 = max(100, round(r2 + k_factor * (s2 - e2)))
+        r1, r2 = p1_profile.elo_rating, p2_profile.elo_rating
+        w1 = int(state_players[0].get("wallsRemaining", 0)) if len(state_players) > 0 else 0
+        w2 = int(state_players[1].get("wallsRemaining", 0)) if len(state_players) > 1 else 0
 
-            p1_profile.elo_rating = new_r1
-            p1_profile.peak_rating = max(p1_profile.peak_rating, new_r1)
-            p2_profile.elo_rating = new_r2
-            p2_profile.peak_rating = max(p2_profile.peak_rating, new_r2)
-
-            RatingHistory.objects.get_or_create(
-                player=p1_profile,
-                match_id=match.id,
-                defaults={"rating_before": r1, "rating_after": new_r1, "delta": new_r1 - r1},
+        # Anti-rematch-spam guard for casual modes (quick/friend): max 3 rated games vs same opponent per 24h
+        casual_mode = match.mode in ("quick", "friend")
+        allow_elo = True
+        if casual_mode:
+            day_ago = now - timedelta(hours=24)
+            recent_same_pair = (
+                GameMatch.objects.filter(
+                    status="finished",
+                    rating_processed=True,
+                    mode__in=("quick", "friend"),
+                    finished_at__gte=day_ago,
+                )
+                .filter(
+                    Q(player1_id=match.player1_id, player2_id=match.player2_id)
+                    | Q(player1_id=match.player2_id, player2_id=match.player1_id)
+                )
+                .exclude(id=match.id)
+                .count()
             )
-            RatingHistory.objects.get_or_create(
-                player=p2_profile,
+            if recent_same_pair >= 3:
+                allow_elo = False
+
+        casual_cap = 12 if casual_mode else None
+
+        if not p1_profile.is_guest:
+            apply_promax_rating_update(
+                p1_profile,
                 match_id=match.id,
-                defaults={"rating_before": r2, "rating_after": new_r2, "delta": new_r2 - r2},
+                opponent_rating=r2 if not p2_profile.is_guest else 1200,
+                score=s1,
+                mode=match.mode,
+                ply=ply,
+                walls_remaining=w1,
+                allow_elo_change=allow_elo,
+                casual_cap=casual_cap,
+            )
+        if not p2_profile.is_guest:
+            apply_promax_rating_update(
+                p2_profile,
+                match_id=match.id,
+                opponent_rating=r1 if not p1_profile.is_guest else 1200,
+                score=s2,
+                mode=match.mode,
+                ply=ply,
+                walls_remaining=w2,
+                allow_elo_change=allow_elo,
+                casual_cap=casual_cap,
             )
     else:
-        for u, prof in zip(players, profiles):
+        ratings_snapshot = [p.elo_rating for p in profiles]
+        for idx, (u, prof) in enumerate(zip(players, profiles)):
             if match.winner_id is None:
                 prof.draws += 1
+                sc = 0.5
             elif u.id == match.winner_id:
                 prof.wins += 1
+                sc = 1.0
             else:
                 prof.losses += 1
+                sc = 0.0
+
+            if not prof.is_guest:
+                other_ratings = [r for i, r in enumerate(ratings_snapshot) if i != idx]
+                avg_opp = round(sum(other_ratings) / len(other_ratings)) if other_ratings else 1200
+                walls_rem = (
+                    int(state_players[idx].get("wallsRemaining", 0))
+                    if idx < len(state_players)
+                    else 0
+                )
+                apply_promax_rating_update(
+                    prof,
+                    match_id=match.id,
+                    opponent_rating=avg_opp,
+                    score=sc,
+                    mode="four_player",
+                    ply=ply,
+                    walls_remaining=walls_rem,
+                    is_four_player=True,
+                )
 
     for prof in profiles:
         prof.save()
@@ -562,10 +619,10 @@ def serialize_match_state(match: GameMatch, request_user=None) -> Dict[str, Any]
         for idx in range(len(players))
     ]
 
-    rating_changes: Optional[Dict[str, Dict[str, int]]] = None
-    if match.status == "finished" and match.mode == "ranked":
+    rating_changes: Optional[Dict[str, Dict[str, Any]]] = None
+    if match.status == "finished":
         rh_rows = RatingHistory.objects.filter(match_id=match.id).select_related("player")
-        changes_map: Dict[str, Dict[str, int]] = {}
+        changes_map: Dict[str, Dict[str, Any]] = {}
         for row in rh_rows:
             seat = seat_by_uid.get(row.player.user_id)
             if seat is not None:
@@ -573,6 +630,9 @@ def serialize_match_state(match: GameMatch, request_user=None) -> Dict[str, Any]
                     "rating_before": row.rating_before,
                     "rating_after": row.rating_after,
                     "delta": row.delta,
+                    "rp_delta": row.rp_delta,
+                    "mode": row.mode,
+                    "breakdown": row.breakdown_json or {},
                 }
         if changes_map:
             rating_changes = changes_map
